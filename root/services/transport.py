@@ -1,7 +1,12 @@
 # ==============================================================================
 # TRANSPORT SERVICE
 # ==============================================================================
+# PURPOSE:
 # Deliver O invalidations between local processes over Unix domain sockets.
+#
+# RESPONSIBILITY BOUNDARIES:
+# Owns: Relay connection, message encoding and interprocess delivery.
+# Delegates: In-process notification and cache invalidation to their owners.
 # ==============================================================================
 
 import json
@@ -14,7 +19,11 @@ import threading
 import time
 
 from almasi import o
+
+
 class Transport(o.Singleton):
+
+	_connection = None
 
 	# ======================================================================
 	# PRIVATE METHODS
@@ -151,25 +160,26 @@ class Transport(o.Singleton):
 		)
 		self._worker.start()
 
-	# Send only changes from the ontology registered with this relay.
+	# Send changes only while connected to this ontology's relay.
 	# ----------------------------------------------------------------------
 	def send(self, ids):
-		if o.services.Memory.path == self.path:
-			payload = None if ids is None else list(ids)
-			message = json.dumps(payload, separators=(',', ':')).encode('utf-8') + b'\n'
+		if self._connection is not None:
+			if o.services.Memory.path == self.path:
+				payload = None if ids is None else list(ids)
+				message = json.dumps(payload, separators=(',', ':')).encode('utf-8') + b'\n'
 
-			with self._lock:
-				connection = self._connection
+				with self._lock:
+					connection = self._connection
 
-				if connection is not None:
-					try:
-						connection.sendall(message)
-					except OSError:
-						self._connection = None
-
+					if connection is not None:
 						try:
-							connection.shutdown(socket.SHUT_RDWR)
+							connection.sendall(message)
 						except OSError:
-							pass
+							self._connection = None
 
-						connection.close()
+							try:
+								connection.shutdown(socket.SHUT_RDWR)
+							except OSError:
+								pass
+
+							connection.close()
