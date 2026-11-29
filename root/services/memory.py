@@ -19,26 +19,24 @@ class MemoryBatch:
 	# Create batch with lazily tracked rollback caches.
 	# ----------------------------------------------------------------------
 	def __init__(self, memory, write=True):
-		self.memory       = memory
-		self.write        = write
-		self.ctx          = None
-		self.tx           = None
-		self.depth        = 0
-		self.change_queue = None
-		self.ids          = None
-		self.failed       = False
-		self.zones        = None
+		self.memory = memory
+		self.write  = write
+		self.ctx    = None
+		self.tx     = None
+		self.depth  = 0
+		self.ids    = None
+		self.failed = False
+		self.zones  = None
 
 	# Join an existing transaction or open a new outer transaction.
 	# ----------------------------------------------------------------------
 	def __enter__(self):
 		if self.tx is None:
-			self.ctx          = self.memory.env.begin(write=self.write)
-			self.tx           = self.ctx.__enter__()
-			self.change_queue = self.memory.change_queue if self.write else None
-			self.ids          = [] if self.write else None
-			self.failed       = False
-			self.zones        = None
+			self.ctx     = self.memory.env.begin(write=self.write)
+			self.tx      = self.ctx.__enter__()
+			self.ids     = [] if self.write else None
+			self.failed  = False
+			self.zones   = None
 
 		self.depth += 1
 		return self
@@ -53,10 +51,9 @@ class MemoryBatch:
 			self.failed = True
 
 		if self.ctx is not None and self.depth == 0:
-			aborted      = self.failed
-			committed    = False
-			change_queue = self.change_queue
-			ids          = self.ids
+			aborted   = self.failed
+			committed = False
+			ids       = self.ids
 
 			try:
 				if aborted:
@@ -74,17 +71,16 @@ class MemoryBatch:
 				else:
 					self.memory._read = None
 
-				self.change_queue = None
-				self.ids          = None
-				self.failed       = False
-				self.zones        = None
-				self.tx           = None
-				self.ctx          = None
+				self.ids    = None
+				self.failed = False
+				self.zones  = None
+				self.tx     = None
+				self.ctx    = None
 
 
 			if committed and self.write and (ids is None or ids):
 				try:
-					change_queue.submit(ids, local=True)
+					self.memory.submit_changes(ids, local=True)
 				except Exception as error:
 					raise RuntimeError('LMDB committed; ChangeQueue submission failed') from error
 
@@ -376,10 +372,10 @@ class Memory(o.Singleton):
 			sync     = sync,
 		)
 
-		self._read        = None
-		self._write       = None
-		self.root_id      = o.String.hash('o.T', 15)
-		self.change_queue = o.services.ChangeQueue
+		self._read          = None
+		self._write         = None
+		self.root_id        = o.String.hash('o.T', 15)
+		self.submit_changes = o.services.ChangeQueue.submit
 
 	# Open read batch
 	# ----------------------------------------------------------------------

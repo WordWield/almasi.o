@@ -5,7 +5,7 @@
 # Observe persistent O identities and interpret their change notifications.
 #
 # RESPONSIBILITY BOUNDARIES:
-# Owns: Exact ID matching, O event interpretation and read instrumentation.
+# Owns: Exact ID matching, O event interpretation and scoped access instrumentation.
 # Delegates: Resource delivery to DataManager, change processing to ChangeQueue,
 # and scoped ID collection to the supplied recording callable.
 # ==============================================================================
@@ -21,10 +21,12 @@ UNDEFINED = o.Undefined
 
 class ObjectManager(o.DataManager):
 
-	_lock         = threading.RLock()
-	_active_count = 0
-	_saved_reads  = {}
-	_record_reads = None
+	_lock                 = threading.RLock()
+	_active_count         = 0
+	_saved_reads          = {}
+	_record_reads         = None
+	_write_tracking_count = 0
+	_record_writes        = None
 
 	# ======================================================================
 	# PRIVATE METHODS
@@ -278,3 +280,31 @@ class ObjectManager(o.DataManager):
 
 			if self._active_count == 0:
 				self._uninstall()
+
+	# Record committed local IDs before forwarding them to normal delivery.
+	# ----------------------------------------------------------------------
+	def _submit_tracked(self, changes, local):
+		try:
+			if local is True:
+				self._record_writes(changes)
+		finally:
+			o.services.ChangeQueue.submit(changes, local=local)
+
+	# Observe successful commits while at least one write scope is active.
+	# ----------------------------------------------------------------------
+	def _start_write_tracking(self, record):
+		with self._lock:
+			if self._write_tracking_count == 0:
+				self._record_writes = record
+				o.services.Memory.submit_changes = self._submit_tracked
+
+			self._write_tracking_count += 1
+
+	# Restore direct delivery after the last write scope exits.
+	# ----------------------------------------------------------------------
+	def _end_write_tracking(self):
+		with self._lock:
+			self._write_tracking_count -= 1
+
+			if self._write_tracking_count == 0:
+				o.services.Memory.submit_changes = o.services.ChangeQueue.submit
