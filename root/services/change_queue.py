@@ -50,9 +50,7 @@ class ChangeQueue(o.Singleton):
 		)
 
 	# Queue a committed ID batch without copying it on the producer thread.
+	# Callers must supply a boolean local/remote origin.
 	# ----------------------------------------------------------------------
 	def submit(self, changes, local: bool):
-		if type(local) is bool:
-			self._queue.submit(changes, group=local)
-		else:
-			raise TypeError('local must be bool')
+		self._queue.submit(changes, group=local)
