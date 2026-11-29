@@ -172,11 +172,16 @@ crashes after committing.
 
 ## Worker and delivery timing
 
-`Changes.initialize()` starts one worker. It blocks on `SimpleQueue.get()`
-until a change arrives. Once an event arrives, a 100 µs window lets further
-commits accumulate; the worker then drains the queue size captured at that
-moment and delivers the resulting bounded burst. There is no idle timer,
-wake flag, busy polling, or pre-commit speculative fallback.
+`Changes.initialize()` creates one inherited `o.ChangeQueue` instance with
+`on_change=self._update` and `interval_ms=0.1`, retaining O's 100 µs window
+rather than the queue's default 100 ms. Core owns the blocking worker,
+captured burst size and adjacent-group coalescing; O no longer implements
+its own worker loop or batch union. Memory's original ID list is submitted
+without copying or visiting IDs on the producer thread. The local/remote
+boolean is an opaque queue group: Core never interprets it. The queue delivers
+frozenset IDs or None to O's existing `_update`, preserving remote cache
+invalidation before dispatch and local-only Transport filtering. There is no
+idle timer, wake flag, busy polling, or pre-commit speculative fallback.
 
 - `local=True`: the worker normalizes IDs, informs matching local subscribers,
   and notifies Transport through its `local_only` subscription. It does not
@@ -225,3 +230,24 @@ responsibility in Changes.
 Consumers supply those capabilities where required. Web integrates it
 through an optional injected pair `Tracker` / `Changes` without making O
 depend on Web; see [Web MCP architecture](https://github.com/apodgorny/web/blob/master/docs/architecture.mcp.md).
+
+## ChangeQueue dependency during the Resource migration
+
+This change is based on O PR #25, revision
+`8aa5f2f533062d9da0d74ea0baa45d428d22e473`. It does not migrate O to the new
+Resource/DataManager model or introduce an ObjectManager wrapper.
+
+Core PR #41 contains the authoritative ChangeQueue implementation, including
+the approved native-ID and None input contract. The rest of that PR changes
+Resource incompatibly with this current O version. CI therefore pins Core
+`abc9371ee59c2cd14d24646a0142a39166c6eb9c` on
+`codex/o-change-queue-dependency`: Core master `bc166d0` plus the exact same
+ChangeQueue implementation, its native tests, documentation and bootstrap
+export. This is an ordinary reproducible source revision, with no runtime
+substitution of Resource or alternate queue implementation. The queue source
+is identical to Core PR #41 revision `da244be0`.
+
+Tests exercise the real inherited queue. Their isolated Changes instances
+use an opaque drain-marker group to confirm earlier delivery; they do not
+replace the production worker or require a queue shutdown API. ChangeQueue
+workers remain daemon threads for the process lifetime.

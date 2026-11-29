@@ -2,20 +2,17 @@
 # CHANGES SERVICE
 # ==============================================================================
 # PURPOSE:
-# Queue committed changes from memory and transport through one worker.
+# Match committed owner changes while sharing Core's queued delivery.
 #
 # RESPONSIBILITY BOUNDARIES:
-# Owns: Resource dependency matching and committed change delivery.
-# Delegates: Listener registration and callback dispatch to Resource.
+# Owns: Dependency matching, commit observation and O cache invalidation.
+# Delegates: Queued coalescing to ChangeQueue; listener delivery to Resource.
 # ==============================================================================
 
 import logging
 import os
-import threading
-
 from functools import partial
-from queue     import SimpleQueue
-from time      import sleep
+from threading import RLock
 
 from almasi import o
 
@@ -106,38 +103,6 @@ class Changes(o.Singleton):
 
 		self._dispatch(ids, local)
 
-	# Merge adjacent invalidations without changing local/remote ordering.
-	# ----------------------------------------------------------------------
-	def _deliver(self, events):
-		changed = set()
-		local   = events[0][1]
-
-		for ids, origin in events:
-			if origin != local:
-				self._update(None if changed is None else frozenset(changed), local=local)
-				changed = set()
-				local   = origin
-
-			if ids is None:
-				changed = None
-			elif changed is not None:
-				changed.update(ids)
-
-		self._update(None if changed is None else frozenset(changed), local=local)
-
-	# Wait for work, then collect a bounded burst without busy polling.
-	# ----------------------------------------------------------------------
-	def _run_worker_loop(self):
-		while True:
-			first = self._queue.get()
-			sleep(0.0001)
-			events = [first]
-
-			for _ in range(self._queue.qsize()):
-				events.append(self._queue.get_nowait())
-
-			self._deliver(events)
-
 	# Release the synchronous observation resource after its final listener.
 	# ----------------------------------------------------------------------
 	def _unwatch_commits(self, subscription_id):
@@ -157,21 +122,18 @@ class Changes(o.Singleton):
 	def initialize(self):
 		# Only the worker handles delivery.
 		# --------------------------------------------------------------
-		self._observation_lock = threading.RLock()
+		self._observation_lock = RLock()
 		self._resources        = {}
 		self._snapshot         = ()
 		self._by_id            = {}
 		self._broad            = set()
 		self._next_order       = 0
 		self._commits          = None
-		self._queue            = SimpleQueue()
 
-		self._worker = threading.Thread(
-			target = self._run_worker_loop,
-			name   = 'o-changes',
-			daemon = True,
+		self._queue = o.ChangeQueue(
+			on_change   = self._update,
+			interval_ms = 0.1
 		)
-		self._worker.start()
 
 	# Create a computed resource without assigning external identity.
 	# ----------------------------------------------------------------------
@@ -264,4 +226,4 @@ class Changes(o.Singleton):
 				self._commits.update((ids, local))
 
 			if not local or self._resources:
-				self._queue.put((ids, local))
+				self._queue.submit(ids, group=local)

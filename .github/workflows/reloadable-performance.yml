@@ -2,7 +2,7 @@ name: O performance
 
 on:
   pull_request:
-    branches: [master]
+    branches: [master, split-inner-outer-changes]
   workflow_dispatch:
 
 jobs:
@@ -27,6 +27,13 @@ jobs:
           ref: master
           path: almasi
 
+      - name: Checkout Core ChangeQueue dependency
+        uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.a
+          ref: abc9371ee59c2cd14d24646a0142a39166c6eb9c
+          path: core
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -34,10 +41,14 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install -e ./almasi -r ./after/requirements.txt
+          python -m pip install -e ./almasi -r ./core/requirements.txt -r ./after/requirements.txt
           mkdir -p "$RUNNER_TEMP/before" "$RUNNER_TEMP/after"
           ln -s "$GITHUB_WORKSPACE/before" "$RUNNER_TEMP/before/almasi.o"
           ln -s "$GITHUB_WORKSPACE/after" "$RUNNER_TEMP/after/almasi.o"
+          for revision in before after; do
+            mkdir -p "$RUNNER_TEMP/$revision/almasi.a"
+            cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$RUNNER_TEMP/$revision/almasi.a/"
+          done
 
       - name: Benchmark the actual baseline and candidate
         run: |
