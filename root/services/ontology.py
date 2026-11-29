@@ -126,7 +126,7 @@ class Ontology(o.Singleton):
 		# ----------------------------------------------------------------------
 		for item in o:
 			if not item.is_directory() and item.get_name() not in ('test.py', 'tester.py'):
-				item.load()
+				item.read()
 
 		o.services.Entity.ensure_value()
 		o.__cached_names__.add('V')
