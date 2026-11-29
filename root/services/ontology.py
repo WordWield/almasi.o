@@ -92,7 +92,7 @@ class Ontology(o.Singleton):
 
 		if not is_reconnecting:
 			self._initialize_service(o.services.Cache)
-			self._initialize_service(o.services.ChangeQueue)
+			self._initialize_service(o.services.ObjectChangeQueue)
 
 		self._initialize_service(o.services.Memory, sync=sync)
 

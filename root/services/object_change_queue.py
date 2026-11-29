@@ -1,5 +1,5 @@
 # ==============================================================================
-# CHANGE QUEUE SERVICE
+# OBJECT CHANGE QUEUE
 # ==============================================================================
 # PURPOSE:
 # Process local and remote O changes in one ordered asynchronous stream.
@@ -16,7 +16,7 @@ import os
 from almasi import o
 
 
-class ChangeQueue(o.Singleton):
+class ObjectChangeQueue(o.Singleton):
 
 	# ======================================================================
 	# PRIVATE METHODS

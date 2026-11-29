@@ -6,7 +6,7 @@
 #
 # RESPONSIBILITY BOUNDARIES:
 # Owns: Exact ID matching, O event interpretation and scoped access instrumentation.
-# Delegates: Resource delivery to DataManager, change processing to ChangeQueue,
+# Delegates: Resource delivery to DataManager, change processing to ObjectChangeQueue,
 # and scoped ID collection to the supplied recording callable.
 # ==============================================================================
 
@@ -288,7 +288,7 @@ class ObjectManager(o.DataManager):
 			if local is True:
 				self._record_writes(changes)
 		finally:
-			o.services.ChangeQueue.submit(changes, local=local)
+			o.services.ObjectChangeQueue.submit(changes, local=local)
 
 	# Observe successful commits while at least one write scope is active.
 	# ----------------------------------------------------------------------
@@ -307,4 +307,4 @@ class ObjectManager(o.DataManager):
 			self._write_tracking_count -= 1
 
 			if self._write_tracking_count == 0:
-				o.services.Memory.submit_changes = o.services.ChangeQueue.submit
+				o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit

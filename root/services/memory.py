@@ -82,7 +82,7 @@ class MemoryBatch:
 				try:
 					self.memory.submit_changes(ids, local=True)
 				except Exception as error:
-					raise RuntimeError('LMDB committed; ChangeQueue submission failed') from error
+					raise RuntimeError('LMDB committed; ObjectChangeQueue submission failed') from error
 
 			if aborted and exc_type is None:
 				raise RuntimeError('Transaction aborted after an earlier failure')
@@ -375,7 +375,7 @@ class Memory(o.Singleton):
 		self._read          = None
 		self._write         = None
 		self.root_id        = o.String.hash('o.T', 15)
-		self.submit_changes = o.services.ChangeQueue.submit
+		self.submit_changes = o.services.ObjectChangeQueue.submit
 
 	# Open read batch
 	# ----------------------------------------------------------------------

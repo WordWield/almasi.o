@@ -251,3 +251,12 @@ Tests exercise the real inherited queue. Their isolated Changes instances
 use an opaque drain-marker group to confirm earlier delivery; they do not
 replace the production worker or require a queue shutdown API. ChangeQueue
 workers remain daemon threads for the process lifetime.
+
+## ObjectChangeQueue service
+
+`o.services.ObjectChangeQueue` replaces the service name `o.services.ChangeQueue`.
+It retains the existing parameterless `initialize()` and `submit(changes, local: bool)`
+contracts: O startup initializes it once, `changes` is an ID batch or None for full
+invalidation, and `local` identifies the origin. Submission returns None; transport,
+cache invalidation and ObjectManager delivery run on its independent worker.
+The common `o.ChangeQueue` class and 0.1 ms window are unchanged.
