@@ -13,7 +13,7 @@ on:
 
 jobs:
   benchmark:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
 
     steps:
       - name: Checkout O
@@ -35,40 +35,52 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: baseline_o
 
-      - name: Checkout Core ChangeQueue dependency
+      - name: Checkout candidate Core
+        uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.a
+          ref: 67b50d23e3901900ed45e566d322e89f51778bcf
+          path: core
+
+      - name: Checkout baseline Core
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
           ref: abc9371ee59c2cd14d24646a0142a39166c6eb9c
-          path: core
+          path: baseline_core
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
+      - name: Prepare isolated local Python
+        run: |
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          python_bin="$(command -v python3.11)"
+          ci_root="$(mktemp -d "$RUNNER_TEMP/almasi-ci.XXXXXX")"
+          echo "CI_ROOT=$ci_root" >> "$GITHUB_ENV"
+          "$python_bin" -m venv "$ci_root/venv"
+          echo "$ci_root/venv/bin" >> "$GITHUB_PATH"
+          "$ci_root/venv/bin/python" --version
 
       - name: Install runtime dependencies
         run: |
           python -m pip install -e ./almasi
           python -m pip install -r ./core/requirements.txt -r ./o/requirements.txt
-          ln -s "$GITHUB_WORKSPACE/o" "$RUNNER_TEMP/almasi.o"
-          mkdir -p "$RUNNER_TEMP/almasi.a"
-          cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$RUNNER_TEMP/almasi.a/"
+          ln -s "$GITHUB_WORKSPACE/o" "$CI_ROOT/almasi.o"
+          mkdir -p "$CI_ROOT/almasi.a"
+          cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/almasi.a/"
 
       - name: 'Benchmark Changes producer and worker overhead'
         if: github.event_name != 'pull_request'
         working-directory: o
         env:
-          ALMASI_PATH: ${{ runner.temp }}
+          ALMASI_PATH: ${{ env.CI_ROOT }}
         run: python root/tests/_test_performance_sync_overhead.py --size 3000 --rounds 3
 
       - name: Compare baseline and candidate in alternating rounds
         if: github.event_name == 'pull_request'
         run: |
-          mkdir -p "$RUNNER_TEMP/sync_baseline"
-          ln -s "$GITHUB_WORKSPACE/baseline_o" "$RUNNER_TEMP/sync_baseline/almasi.o"
-          mkdir -p "$RUNNER_TEMP/sync_baseline/almasi.a"
-          cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$RUNNER_TEMP/sync_baseline/almasi.a/"
+          mkdir -p "$CI_ROOT/sync_baseline"
+          ln -s "$GITHUB_WORKSPACE/baseline_o" "$CI_ROOT/sync_baseline/almasi.o"
+          mkdir -p "$CI_ROOT/sync_baseline/almasi.a"
+          cp -a baseline_core/a.py baseline_core/lib baseline_core/root baseline_core/plugins baseline_core/requirements.txt "$CI_ROOT/sync_baseline/almasi.a/"
 
           python - <<'PY'
           import json
@@ -78,7 +90,7 @@ jobs:
           import sys
 
           workspace = os.environ['GITHUB_WORKSPACE']
-          temporary = os.environ['RUNNER_TEMP']
+          temporary = os.environ['CI_ROOT']
           runners = {
               'master': os.path.join(workspace, 'baseline_o', 'root/tests/_test_performance_sync_overhead.py'),
               'PR': os.path.join(workspace, 'o', 'root/tests/_test_performance_sync_overhead.py'),
@@ -130,3 +142,10 @@ jobs:
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
               stream.write(report + '\n')
           PY
+
+      - name: Clean isolated local environment
+        if: always()
+        run: |
+          if [ -n "${CI_ROOT:-}" ]; then
+            rm -rf "$CI_ROOT"
+          fi
