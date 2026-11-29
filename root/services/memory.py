@@ -19,26 +19,26 @@ class MemoryBatch:
 	# Create batch with lazily tracked rollback caches.
 	# ----------------------------------------------------------------------
 	def __init__(self, memory, write=True):
-		self.memory   = memory
-		self.write    = write
-		self.ctx      = None
-		self.tx       = None
-		self.depth    = 0
-		self.sync     = None
-		self.ids      = None
-		self.failed   = False
-		self.zones    = None
+		self.memory       = memory
+		self.write        = write
+		self.ctx          = None
+		self.tx           = None
+		self.depth        = 0
+		self.change_queue = None
+		self.ids          = None
+		self.failed       = False
+		self.zones        = None
 
 	# Join an existing transaction or open a new outer transaction.
 	# ----------------------------------------------------------------------
 	def __enter__(self):
 		if self.tx is None:
-			self.ctx      = self.memory.env.begin(write=self.write)
-			self.tx       = self.ctx.__enter__()
-			self.sync     = self.memory.sync if self.write else None
-			self.ids      = [] if self.write else None
-			self.failed   = False
-			self.zones    = None
+			self.ctx          = self.memory.env.begin(write=self.write)
+			self.tx           = self.ctx.__enter__()
+			self.change_queue = self.memory.change_queue if self.write else None
+			self.ids          = [] if self.write else None
+			self.failed       = False
+			self.zones        = None
 
 		self.depth += 1
 		return self
@@ -53,10 +53,10 @@ class MemoryBatch:
 			self.failed = True
 
 		if self.ctx is not None and self.depth == 0:
-			aborted   = self.failed
-			committed = False
-			sync      = self.sync
-			ids       = self.ids
+			aborted      = self.failed
+			committed    = False
+			change_queue = self.change_queue
+			ids          = self.ids
 
 			try:
 				if aborted:
@@ -74,19 +74,19 @@ class MemoryBatch:
 				else:
 					self.memory._read = None
 
-				self.sync     = None
-				self.ids      = None
-				self.failed   = False
-				self.zones    = None
-				self.tx       = None
-				self.ctx      = None
+				self.change_queue = None
+				self.ids          = None
+				self.failed       = False
+				self.zones        = None
+				self.tx           = None
+				self.ctx          = None
 
 
 			if committed and self.write and (ids is None or ids):
 				try:
-					sync.publish_change(ids, local=True)
+					change_queue.submit(ids, local=True)
 				except Exception as error:
-					raise RuntimeError('LMDB committed; Changes publication failed') from error
+					raise RuntimeError('LMDB committed; ChangeQueue submission failed') from error
 
 			if aborted and exc_type is None:
 				raise RuntimeError('Transaction aborted after an earlier failure')
@@ -129,7 +129,7 @@ class MemoryBatch:
 			self.failed = True
 			raise
 
-	# Remove an existing key and notify Changes about its changed owner.
+	# Remove an existing key and report its changed owner.
 	# ----------------------------------------------------------------------
 	def unset(self, key, owner_id):
 		try:
@@ -376,10 +376,10 @@ class Memory(o.Singleton):
 			sync     = sync,
 		)
 
-		self._read   = None
-		self._write  = None
-		self.root_id = o.String.hash('o.T', 15)
-		self.sync    = o.services.Changes
+		self._read        = None
+		self._write       = None
+		self.root_id      = o.String.hash('o.T', 15)
+		self.change_queue = o.services.ChangeQueue
 
 	# Open read batch
 	# ----------------------------------------------------------------------
@@ -401,7 +401,7 @@ class Memory(o.Singleton):
 		return Zone(prefix)
 
 	# Store a value with its affected ID or iterable of IDs.
-	# None requests full Changes invalidation for unknown owners.
+	# None requests full invalidation for unknown owners.
 	# ----------------------------------------------------------------------
 	def set(self, key, value, owner_id):
 		with self.write() as batch:

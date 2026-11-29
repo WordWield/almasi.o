@@ -115,7 +115,7 @@ class Transport(o.Singleton):
 
 					# A disconnected writer may have missed notifying peers.
 					# ------------------------------------------------------
-					self.sync.publish_change(None, local=False)
+					o.services.ChangeQueue.submit(None, local=False)
 					self.send(None)
 			else:
 				try:
@@ -126,7 +126,7 @@ class Transport(o.Singleton):
 
 					ids = json.loads(frame)
 					ids = None if ids is None else frozenset(ids)
-					self.sync.publish_change(ids, local=False)
+					o.services.ChangeQueue.submit(ids, local=False)
 				except (OSError, ValueError, ConnectionError):
 					with self._lock:
 						if self._connection is connection:
@@ -142,16 +142,14 @@ class Transport(o.Singleton):
 
 	# Join the relay before startup returns; reconnect in a background thread.
 	# ----------------------------------------------------------------------
-	def initialize(self, path, sync):
+	def initialize(self, path):
 		self.path        = os.path.realpath(path)
-		self.sync        = sync
 		self.socket_path = self._socket_path()
 		self._lock       = threading.Lock()
 
 		connection, reader = self._connect()
 		self._connection  = connection
 		o.services.Cache.invalidate_all()
-		self.sync.subscribe(self.send, local_only=True)
 		self._worker = threading.Thread(
 			target = self._run_worker_loop,
 			args   = (connection, reader),
