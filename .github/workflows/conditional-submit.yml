@@ -1,0 +1,82 @@
+name: O conditional submission experiment
+
+on:
+  push:
+    branches: [experiment/conditional-submit]
+    paths:
+      - 'root/tests/_test_conditional_submit.py'
+      - '.github/workflows/conditional-submit.yml'
+  workflow_dispatch:
+
+jobs:
+  measure:
+    name: 'almasi.o: Conditional submission cost'
+    runs-on: self-hosted
+    steps:
+      - name: Checkout diagnostic
+        uses: actions/checkout@v4
+        with:
+          path: o
+
+      - name: Checkout Almasi
+        uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi
+          ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
+          path: loader
+
+      - name: Checkout Core
+        uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.a
+          ref: 02bc056c0e9c822def6097b62ae04a0884deb5c9
+          path: core
+
+      - name: Prepare isolated Python
+        run: |
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          python_bin="$(command -v python3.11)"
+          ci_root="$(mktemp -d "$RUNNER_TEMP/almasi-ci.XXXXXX")"
+          echo "CI_ROOT=$ci_root" >> "$GITHUB_ENV"
+          "$python_bin" -m venv "$ci_root/venv"
+          echo "$ci_root/venv/bin" >> "$GITHUB_PATH"
+          "$ci_root/venv/bin/python" --version
+
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install ./loader -r ./core/requirements.txt -r ./o/requirements.txt
+          ln -s "$GITHUB_WORKSPACE/o" "$CI_ROOT/almasi.o"
+          mkdir -p "$CI_ROOT/almasi.a"
+          cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/almasi.a/"
+          git -C o diff --exit-code 5a9034fea55ead696eeae46b3605022348f20362 -- root/services lib o.py
+          git -C core rev-parse HEAD
+
+      - name: Measure actual conditional publication
+        env:
+          ALMASI_PATH: ${{ env.CI_ROOT }}
+        run: python -u o/root/tests/_test_conditional_submit.py --rounds 7
+
+      - name: Record complete standard performance benchmark
+        env:
+          ALMASI_PATH: ${{ env.CI_ROOT }}
+        run: |
+          python - <<'PY'
+          import os
+          import subprocess
+          import sys
+
+          for index in range(5):
+              result = subprocess.run(
+                  [sys.executable, 'o/root/tests/_test_performance.py', '--size', '1000', '--workload', 'expanded', '--_mode', 'graph', '--_json'],
+                  env={**os.environ, 'PYTHONHASHSEED': str(index)},
+                  capture_output=True, text=True, check=True,
+              )
+              print('STANDARD_SAMPLE', index, result.stdout.strip().splitlines()[-1], flush=True)
+          PY
+
+      - name: Clean isolated environment
+        if: always()
+        run: |
+          if [ -n "${CI_ROOT:-}" ]; then
+            rm -rf "$CI_ROOT"
+          fi
