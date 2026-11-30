@@ -1,11 +1,12 @@
 name: O read installer review
 on:
   push:
-    branches: [codex/use-change-queue]
+    branches: [experiment/installer-fail-fast]
   workflow_dispatch:
 
 jobs:
   compare:
+    name: 'almasi.o: Installer fail-fast benchmark'
     runs-on: self-hosted
     timeout-minutes: 15
     steps:
@@ -14,12 +15,12 @@ jobs:
           path: after
       - uses: actions/checkout@v4
         with:
-          ref: 1eeff34e37c61a9a6dd137cedbd5e92f0bf10769
+          ref: c15e9b905d1efa63d5deccf3099acc00498930f5
           path: before
       - uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: c1533070c31be3708f611d37ac53027b4bdc2c82
+          ref: a59ef5305128c49d1a00a1f66bfd4bf6e622139e
           path: core
       - uses: actions/checkout@v4
         with:
@@ -35,14 +36,6 @@ jobs:
           echo "$ci_root/venv/bin" >> "$GITHUB_PATH"
           "$ci_root/venv/bin/python" --version
           "$ci_root/venv/bin/python" -m pip install ./loader -r ./core/requirements.txt -r ./after/requirements.txt
-          python3.11 - <<'PY'
-          path = 'before/root/services/ontology.py'
-          with open(path) as stream:
-              source = stream.read()
-          assert 'item.load()' in source
-          with open(path, 'w') as stream:
-              stream.write(source.replace('item.load()', 'item.read()'))
-          PY
           for revision in before after; do
             mkdir -p "$ci_root/$revision/almasi.a"
             cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$ci_root/$revision/almasi.a/"
