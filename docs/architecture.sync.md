@@ -22,8 +22,8 @@ the database has already committed.
 ObjectChangeQueue.submit(changes, local: bool) accepts native committed
 list/set/frozenset batches or None (full invalidation), transferring the
 batch without producer-side copying. Empty batches do not enqueue. Its
-private Core queue coalesces adjacent same-origin batches with a 0.1 ms
-accumulation window; local and remote groups remain distinct. Local delivery
+private Core queue coalesces adjacent same-origin batches with the inherited
+100 ms accumulation window; local and remote groups remain distinct. Local delivery
 calls Transport.send (a no-op without an active connection for the current
 store), remote delivery invalidates Cache without echo. Both then call
 ObjectManager.receive_updates. A remote cache invalidation failure logs
