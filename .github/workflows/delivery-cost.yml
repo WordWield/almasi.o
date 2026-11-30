@@ -1,0 +1,61 @@
+name: O complete delivery cost
+
+on:
+  push:
+    branches: [experiment/delivery-cost]
+  workflow_dispatch:
+
+jobs:
+  profile:
+    name: 'almasi.o: Full commit-to-callback delivery cost'
+    runs-on: self-hosted
+    timeout-minutes: 15
+    steps:
+      - name: Checkout diagnostic
+        uses: actions/checkout@v4
+        with:
+          path: after
+
+      - name: Checkout Almasi
+        uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi
+          ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
+          path: loader
+
+      - name: Checkout Core
+        uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.a
+          ref: 5f4e37db7e7596cd888d7493a7a13edfe115b961
+          path: core
+
+      - name: Prepare isolated Python and dependencies
+        run: |
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          ci_root="$(mktemp -d "$RUNNER_TEMP/almasi-ci.XXXXXX")"
+          echo "CI_ROOT=$ci_root" >> "$GITHUB_ENV"
+          "$(command -v python3.11)" -m venv "$ci_root/venv"
+          echo "$ci_root/venv/bin" >> "$GITHUB_PATH"
+          "$ci_root/venv/bin/python" --version
+          "$ci_root/venv/bin/python" -m pip install ./loader -r ./core/requirements.txt -r ./after/requirements.txt
+          mkdir -p "$ci_root/runtime/almasi.a"
+          ln -s "$GITHUB_WORKSPACE/after" "$ci_root/runtime/almasi.o"
+          cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$ci_root/runtime/almasi.a/"
+          echo "ALMASI_PATH=$ci_root/runtime" >> "$GITHUB_ENV"
+
+      - name: Measure four delivery scenarios
+        run: python -u after/root/tests/_test_delivery_cost.py --rounds 5
+
+      - name: Standard O benchmark
+        run: |
+          for round in 0 1 2 3 4; do
+            PYTHONHASHSEED="$round" python -u after/root/tests/_test_performance.py --size 1000 --workload expanded --_mode graph --_json
+          done
+
+      - name: Clean isolated local environment
+        if: always()
+        run: |
+          if [ -n "${CI_ROOT:-}" ]; then
+            rm -rf "$CI_ROOT"
+          fi
