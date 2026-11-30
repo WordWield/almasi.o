@@ -230,7 +230,7 @@ class TestTrackerWrites(o.Tester):
 			memory = o.services.Memory
 
 			with a.services.Tracker.track_writes() as writes:
-				memory.submit_changes([801], local=False)
+				memory.submit_changes([801], is_local=False)
 				o.services.Memory.set('tracker/writes/local', 1, 802)
 
 			assert writes.observed_ids == {802}
@@ -248,7 +248,7 @@ class TestTrackerWrites(o.Tester):
 				thread = threading.Thread(
 					target = o.services.Memory.submit_changes,
 					args   = ([901],),
-					kwargs = {'local': True},
+					kwargs = {'is_local': True},
 				)
 				thread.start()
 				thread.join(timeout=5)

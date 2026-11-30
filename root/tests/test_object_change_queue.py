@@ -48,7 +48,7 @@ class TestObjectChangeQueue(o.Tester):
 	@staticmethod
 	def _publish_many(base):
 		for offset in range(40):
-			o.services.ObjectChangeQueue.submit([base + offset], local=True)
+			o.services.ObjectChangeQueue.submit([base + offset], is_local=True)
 
 	# Verify a callback can cancel itself and subscribe another Resource.
 	# ----------------------------------------------------------------------
@@ -79,14 +79,14 @@ class TestObjectChangeQueue(o.Tester):
 
 		try:
 			assert received.empty()
-			service.submit([22, 22, 44], local=True)
+			service.submit([22, 22, 44], is_local=True)
 			service._queue.flush()
 
 			assert [received.get_nowait() for _ in range(2)] == [{22: a.DataManager.CHANGED}] * 2
 			assert received.empty()
 			left.unsubscribe()
 
-			service.submit([11, 22, 33], local=True)
+			service.submit([11, 22, 33], is_local=True)
 			service._queue.flush()
 
 			assert received.get_nowait() == dict.fromkeys((22, 33), a.DataManager.CHANGED)
@@ -115,15 +115,15 @@ class TestObjectChangeQueue(o.Tester):
 
 		try:
 			with patch.object(o.services.Transport, 'send') as send, patch.object(o.services.Cache, 'invalidate') as invalidate:
-				service.submit([1000001], local=True)
+				service.submit([1000001], is_local=True)
 				assert entered.wait(timeout=5)
 
-				service.submit([11, 11], local=True)
-				service.submit([22], local=True)
-				service.submit([33], local=False)
-				service.submit([44], local=True)
-				service.submit(None, local=True)
-				service.submit([55], local=True)
+				service.submit([11, 11], is_local=True)
+				service.submit([22], is_local=True)
+				service.submit([33], is_local=False)
+				service.submit([44], is_local=True)
+				service.submit(None, is_local=True)
+				service.submit([55], is_local=True)
 				release.set()
 				service._queue.flush()
 
@@ -156,7 +156,7 @@ class TestObjectChangeQueue(o.Tester):
 		service._queue.flush()
 
 		with patch.dict(cache, {1000002: entity}):
-			service.submit([1000002], local=False)
+			service.submit([1000002], is_local=False)
 			service._queue.flush()
 			entity.__invalidate__.assert_called_once_with()
 
@@ -179,7 +179,7 @@ class TestObjectChangeQueue(o.Tester):
 				manager.attach_mock(entity.__invalidate__, 'invalidate')
 				manager.attach_mock(received, 'receive')
 
-				service.submit([1000003], local=False)
+				service.submit([1000003], is_local=False)
 				service._queue.flush()
 
 				assert [call[0] for call in manager.mock_calls] == ['invalidate', 'receive']
@@ -244,7 +244,7 @@ class TestObjectChangeQueue(o.Tester):
 		resource.subscribe(received.put)
 
 		try:
-			service.submit([1000004], local=True)
+			service.submit([1000004], is_local=True)
 			assert entered.wait(timeout=5)
 
 			with ThreadPoolExecutor(max_workers=4) as pool:
@@ -281,7 +281,7 @@ class TestObjectChangeQueue(o.Tester):
 
 		try:
 			for _ in range(2):
-				service.submit([1000005], local=True)
+				service.submit([1000005], is_local=True)
 				service._queue.flush()
 
 			assert failure.call_count == received.call_count == 2
@@ -303,12 +303,12 @@ class TestObjectChangeQueue(o.Tester):
 		first.subscribe(partial(cls._replace_resource, first, second, received))
 
 		try:
-			service.submit([1000006], local=True)
+			service.submit([1000006], is_local=True)
 			service._queue.flush()
 			assert first.callback is None
 			assert second.callback is not None
 
-			service.submit([1000007], local=True)
+			service.submit([1000007], is_local=True)
 			service._queue.flush()
 			assert received.get_nowait() == {1000007: a.DataManager.CHANGED}
 		finally:
@@ -325,8 +325,13 @@ class TestObjectChangeQueue(o.Tester):
 		service._queue.flush()
 
 		with patch.object(service._queue, 'submit') as submit:
-			service.submit(ids, local=False)
-			submit.assert_called_once_with(ids, group=False)
+			service.submit(ids, is_local=False)
+			submit.assert_called_once_with(ids, group=False, accumulate=False)
+			assert submit.call_args.args[0] is ids
+
+			submit.reset_mock()
+			service.submit(ids, is_local=True)
+			submit.assert_called_once_with(ids, group=True, accumulate=True)
 			assert submit.call_args.args[0] is ids
 
 	# Cache corruption is fatal even though the Core queue catches callbacks.
@@ -348,7 +353,7 @@ with tempfile.TemporaryDirectory() as directory:
 	service._queue.flush()
 
 	with patch.object(o.services.Cache, 'invalidate', side_effect=RuntimeError('cache failure probe')):
-		service.submit([11], local=False)
+		service.submit([11], is_local=False)
 		service._queue.flush()
 
 	print('continued')

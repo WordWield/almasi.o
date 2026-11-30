@@ -10,7 +10,7 @@ O already owns the application-level contract:
 - ObjectChangeQueue coalesces native batches and forwards them to ObjectManager.
 - `Cache` invalidates existing O entities without changing identity.
 
-`Transport` only carries invalidation sets between processes. It never reads or transfers LMDB values. ObjectChangeQueue calls Transport.send for local batches only. Incoming messages use ObjectChangeQueue.submit(ids, local=False): the worker invalidates local caches before Resource delivery, without echo. Transport.initialize(path) receives the canonical LMDB directory; send(ids) is a no-op without a connection to the current store.
+`Transport` only carries invalidation sets between processes. It never reads or transfers LMDB values. ObjectChangeQueue calls Transport.send for local batches only. Incoming messages use ObjectChangeQueue.submit(ids, is_local=False): the same ordered worker invalidates local caches before Resource delivery, without echo. A remote-first burst skips another accumulation wait; it cannot bypass preceding local changes. Transport.initialize(path) receives the canonical LMDB directory; send(ids) is a no-op without a connection to the current store.
 
 ## Layout
 

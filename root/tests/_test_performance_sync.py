@@ -32,7 +32,7 @@ class TestPerformanceDelivery(o.Tester):
 		return None
 
 	@staticmethod
-	def _ignore_submission(changes, local):
+	def _ignore_submission(changes, is_local):
 		return None
 
 	# Connect a second peer so IPC measures delivery through the relay.
@@ -79,7 +79,7 @@ class TestPerformanceDelivery(o.Tester):
 					for index in range(latency_samples):
 						owner_id = (1 << 60) + index
 						started  = time.perf_counter_ns()
-						queue.submit([owner_id], local=True)
+						queue.submit([owner_id], is_local=True)
 
 						if mode == 'ipc':
 							while True:

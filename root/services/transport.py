@@ -115,7 +115,7 @@ class Transport(o.Singleton):
 
 					# A disconnected writer may have missed notifying peers.
 					# ------------------------------------------------------
-					o.services.ObjectChangeQueue.submit(None, local=False)
+					o.services.ObjectChangeQueue.submit(None, is_local=False)
 					self.send(None)
 			else:
 				try:
@@ -126,7 +126,7 @@ class Transport(o.Singleton):
 
 					ids = json.loads(frame)
 					ids = None if ids is None else frozenset(ids)
-					o.services.ObjectChangeQueue.submit(ids, local=False)
+					o.services.ObjectChangeQueue.submit(ids, is_local=False)
 				except (OSError, ValueError, ConnectionError):
 					with self._lock:
 						if self._connection is connection:

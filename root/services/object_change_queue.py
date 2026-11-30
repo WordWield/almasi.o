@@ -24,8 +24,8 @@ class ObjectChangeQueue(o.Singleton):
 
 	# Forward local changes or invalidate remote caches before observation.
 	# ----------------------------------------------------------------------
-	def _on_change(self, changes, local):
-		if local:
+	def _on_change(self, changes, is_local):
+		if is_local:
 			o.services.Transport.send(changes)
 		else:
 			try:
@@ -49,5 +49,13 @@ class ObjectChangeQueue(o.Singleton):
 	# Queue a committed ID batch without copying it on the producer thread.
 	# Callers must supply a boolean local/remote origin.
 	# ----------------------------------------------------------------------
-	def submit(self, changes, local: bool):
-		self._queue.submit(changes, group=local)
+	def submit(
+		self,
+		changes,          # Committed ID batch or full invalidation.
+		is_local : bool   # Whether changes originate in this process.
+	):
+		self._queue.submit(
+			changes,
+			group      = is_local,
+			accumulate = is_local
+		)

@@ -80,7 +80,7 @@ class MemoryBatch:
 
 			if committed and self.write and (ids is None or ids):
 				try:
-					self.memory.submit_changes(ids, local=True)
+					self.memory.submit_changes(ids, is_local=True)
 				except Exception as error:
 					raise RuntimeError('LMDB committed; ObjectChangeQueue submission failed') from error
 
