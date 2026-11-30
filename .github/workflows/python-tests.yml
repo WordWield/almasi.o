@@ -27,7 +27,7 @@ jobs:
         with:
           repository: WordWield/almasi
           ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
-          path: almasi
+          path: loader
 
       - name: Checkout Core
         uses: actions/checkout@v4
@@ -48,8 +48,7 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          python -m pip install -e ./almasi
-          python -m pip install -r ./core/requirements.txt -r ./o/requirements.txt
+          python -m pip install ./loader -r ./core/requirements.txt -r ./o/requirements.txt
 
       - name: Expose the checked-out O library to Almasi
         run: |
@@ -60,7 +59,7 @@ jobs:
       - name: Run isolated O tests
         env:
           ALMASI_PATH: ${{ env.CI_ROOT }}
-        run: python o/root/test.py
+        run: python -u o/root/test.py
 
       - name: Clean isolated local environment
         if: always()

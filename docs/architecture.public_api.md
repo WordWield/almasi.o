@@ -1,15 +1,15 @@
 # Architecture: Public API of O
 
 **Status:** Normative boundary for applications; observation coverage describes the current implementation and must be verified by tests.
-**Companions:** [Read Tracker](architecture.tracker.md), [Changes notifications](architecture.sync.md).
-**Sources:** `o.py`, `root/t.py`, `root/t_meta.py`, `root/v.py`, `root/list.py`, `root/dict.py`, `root/services/tracker.py`, `root/services/memory.py`, `root/services/changes.py`.
+**Companions:** [Read Tracker](architecture.tracker.md), [Change notifications](architecture.sync.md).
+**Sources:** `o.py`, `root/t.py`, `root/t_meta.py`, `root/v.py`, `root/list.py`, `root/dict.py`, `root/installers/object_read_tracking.py`, `root/services/memory.py`, `root/services/object_manager.py`.
 **Related:** [Fork architecture](architecture.fork.md), [Tree mode](tree_mode.md).
 
 ## Foundational rule
 
 > **Application code MUST access persistent O state through the documented public object API only. Bypassing it voids the Tracker dependency guarantee.**
 
-**Public API is a necessary condition, not a magic guarantee for every exported method.** The read-only Tracker observes documented read boundaries. Persistent write notifications originate at O storage boundaries, not in Tracker. A reactive result requires both a verified read dependency and matching committed-write invalidation; unverified operations must be tested or excluded from automatic subscriptions.
+**Public API is a necessary condition, not a magic guarantee for every exported method.** Read tracking observes documented read boundaries. Persistent write notifications originate at O storage boundaries, not in Tracker. A reactive result requires both a verified read dependency and matching committed-write invalidation; unverified operations must be tested or excluded from automatic subscriptions.
 
 In particular, a Python-visible method is not automatically a supported *application* API just because it is named `get`, `set`, or appears under `o.services`.
 
@@ -27,7 +27,7 @@ O internals                      Entity, Id, Cache, Route, Memory, Zone, LMDB
 Persistent storage
 ```
 
-Application controllers orchestrate services. Application services read and modify O through public objects. The web framework owns tracking scopes, dependency bookkeeping and subscriptions. The underlying O services are implementation details except for explicitly documented infrastructure interfaces such as `o.services.Tracker.track_reads(ids)`.
+Application controllers orchestrate services. Application services read and modify O through public objects. The web framework owns tracking scopes, dependency bookkeeping and subscriptions. The underlying O services are implementation details except for explicitly documented infrastructure interfaces such as `a.services.Tracker.track_reads(resource=None)`.
 
 Trusted server infrastructure may require administrative APIs (authorization, migrations, storage operations). **Administrative use must not be mistaken for dependency-safe application data access.**
 
@@ -36,14 +36,14 @@ Trusted server infrastructure may require administrative APIs (authorization, mi
 ### Initialize and select a world
 
 ```python
-import o
+from almasi import o
 
 o.start()
 other = o.fork('other')
 other.start()
 ```
 
-Each started ontology and fork has separate runtime state, classes, service instances and persistence. Numeric entity IDs must be qualified by their ontology when aggregating dependencies from multiple worlds. See [architecture.fork.md](architecture.fork.md).
+Each started ontology and fork has separate runtime state, classes, service instances and persistence. Numeric IDs can collide across independent forks; combined observation of independent stores is not guaranteed. Global uniqueness remains deferred. See [architecture.fork.md](architecture.fork.md).
 
 ### Declare data and access the persistent graph
 
@@ -95,7 +95,7 @@ A collection can contain references, and tree mode imposes additional ownership 
 
 ## Read dependencies and committed write notifications
 
-`Tracker.track_reads(ids)` collects read-owner IDs only. Write-owner IDs are supplied explicitly by O at persistence boundaries and delivered by its in-process `Changes` service. These are distinct mechanisms; their identities must agree for a reactive result to become invalidated correctly.
+`a.services.Tracker.track_reads(resource=None)` collects read-owner IDs into the yielded Resource on successful exit. The independent `track_writes(resource=None)` scope records committed local owner IDs. Write-owner IDs are supplied explicitly by O at persistence boundaries and delivered by ObjectChangeQueue and ObjectManager. These are distinct mechanisms; their identities must agree for a reactive result to become invalidated correctly.
 
 | Operation family | Read dependencies via Tracker | Write invalidation via O persistence |
 | --- | --- | --- |
@@ -110,7 +110,7 @@ A collection can contain references, and tree mode imposes additional ownership 
 
 `Entity.exists` is infrastructure-facing despite Tracker instrumentation. O's `Memory`/`Zone` APIs are also internal and are not ordinary application-facing data APIs.
 
-The read-only Tracker does **not** intercept assignments, deletions, entity construction, class changes, collection saves, or route writes to collect a separate write list. These operations report their owners through `MemoryBatch`. Atomic entity membership enumeration, certain reflective reads, custom callbacks, and specialized operations still require coverage tests.
+Read tracking does **not** intercept assignments, deletions, entity construction, class changes, collection saves, or route writes to collect writes. These operations report their owners through `MemoryBatch`. Atomic entity membership enumeration, certain reflective reads, custom callbacks, and specialized operations still require coverage tests.
 
 **Interception does not mean every read path is fully observable.** Missing fields, class schema, authorization and operations outside the instrumented boundaries need separate verification.
 
@@ -156,11 +156,10 @@ read dependencies, or the result can remain stale.
 
 This is a necessary correctness condition, not a claim that all public transformations already satisfy it.
 
-`Tracker` records **reads only** and does not determine transaction
-success. `MemoryBatch` collects affected owner IDs during LMDB write
-transactions, publishes them through `Changes.publish_change(ids, local=True)`
+Tracker collects scoped read IDs and committed local write IDs, but does not determine transaction success. `MemoryBatch` collects affected owner IDs during LMDB write
+transactions, publishes them through `Memory.submit_changes(ids, local=True)`
 only after a successful outermost commit, and discards them on rollback.
-O initializes Changes with its world; the former `Memory.ipl` callback API
+O initializes ObjectChangeQueue with its ontology; the former `Memory.ipl` callback API
 no longer exists.
 
 Infrastructure writes require an owner ID or an iterable of affected owner
@@ -173,13 +172,13 @@ missing key or an empty prefix does not notify. These methods are
 Nested write scopes share one transaction; an inner failure poisons the
 outer transaction even if caught. Rollbacks restore tracked Zone caches
 and internal Memory reads during an open write see staged changes. If
-post-commit Changes publication fails, LMDB **has committed** and O raises
-`RuntimeError('LMDB committed; Changes publication failed')`.
+post-commit queue submission fails, LMDB **has committed** and O raises
+`RuntimeError('LMDB committed; ObjectChangeQueue submission failed')`.
 
-Changes delivers committed owner-ID invalidations asynchronously through
+ObjectChangeQueue delivers committed owner-ID invalidations asynchronously through
 its process-lifetime worker, without speculative pre-commit notifications.
 Consumers must refetch committed state and replace tracked dependencies
-on recomputation. Changes's exact scheduling/filtering contract is in
+on recomputation. The queue's exact scheduling/filtering contract is in
 [architecture.sync.md](architecture.sync.md); optional host-local IPC is
 described in [architecture.transport.md](architecture.transport.md).
 
@@ -189,14 +188,14 @@ Coverage must be established **with tests**, including initially absent fields, 
 
 Relevant tests and benchmarks:
 
-- `root/tests/test_tracker.py`: read instrumentation, cached/uncached fields, collections, nested scopes, threads/tasks and forks.
+- `root/tests/test_tracker.py`: read instrumentation, cached/uncached fields, collections, nested scopes and threads/tasks.
 - `root/tests/test_tracker_transparency.py`: public behavior with no read tracking versus `'r'`.
 - `root/tests/test_tracker_public_api.py`: traversal, empty enumerations, lifecycle dependency intersections and existence checks.
-- `root/tests/test_write_tracking.py`: explicit write owners, Changes producer callbacks, commit/rollback boundaries and write-cache recovery.
-- `root/tests/test_sync.py`: in-process delivery, filters, concurrency and commit visibility.
+- `root/tests/test_write_tracking.py`: explicit write owners, queue producer callbacks, commit/rollback boundaries and write-cache recovery.
+- `root/tests/test_object_change_queue.py`: in-process delivery, filters, concurrency and commit visibility.
 - `root/tests/_test_performance_tracker.py`: compare `none` with `r`, not removed `w`/`rw` modes.
-- `root/tests/_test_performance_write_tracking.py`: compare native Changes with a local producer stub (`--sync native` / `--sync stub`); network IPC is outside the benchmark.
+- `root/tests/_test_performance_write_tracking.py`: compare native queue with a producer stub and write tracking (`--mode native`, `--mode stub`, `--mode tracked`); network IPC is outside the benchmark.
 
-Tracker read interceptors remain **temporary**. Outside active read scopes original Python descriptors must be restored. Changes write notifications are independent of Tracker scopes. A new feature must be verified for both read dependencies and committed write-owner coverage before claiming reactive correctness.
+Tracker read interceptors remain **temporary**. Outside active read scopes original Python descriptors must be restored. Committed write notifications are independent of Tracker scopes. A new feature must be verified for both read dependencies and committed write-owner coverage before claiming reactive correctness.
 
 See [architecture.tracker.md](architecture.tracker.md) for read instrumentation and [architecture.sync.md](architecture.sync.md) for post-commit write notifications, worker lifetime and subscriber behavior.

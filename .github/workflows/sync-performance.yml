@@ -1,18 +1,11 @@
-name: O Changes performance
+name: O change delivery performance
 
 on:
-  push:
-    branches: [master, split-inner-outer-changes]
-  pull_request:
-    branches: [master, split-inner-outer-changes]
-    paths:
-      - 'root/services/changes.py'
-      - 'root/tests/_test_performance_sync_overhead.py'
-      - '.github/workflows/sync-performance.yml'
   workflow_dispatch:
 
 jobs:
   benchmark:
+    name: 'almasi.o: Change delivery and producer diagnostics'
     runs-on: self-hosted
 
     steps:
@@ -25,29 +18,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi
-          ref: master
-          path: almasi
-
-      - name: Checkout O baseline
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: baseline_o
+          ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
+          path: loader
 
       - name: Checkout candidate Core
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: c1533070c31be3708f611d37ac53027b4bdc2c82
+          ref: 5f4e37db7e7596cd888d7493a7a13edfe115b961
           path: core
-
-      - name: Checkout baseline Core
-        uses: actions/checkout@v4
-        with:
-          repository: WordWield/almasi.a
-          ref: abc9371ee59c2cd14d24646a0142a39166c6eb9c
-          path: baseline_core
 
       - name: Prepare isolated local Python
         run: |
@@ -61,91 +40,22 @@ jobs:
 
       - name: Install runtime dependencies
         run: |
-          python -m pip install -e ./almasi
+          python -m pip install ./loader
           python -m pip install -r ./core/requirements.txt -r ./o/requirements.txt
           ln -s "$GITHUB_WORKSPACE/o" "$CI_ROOT/almasi.o"
           mkdir -p "$CI_ROOT/almasi.a"
           cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/almasi.a/"
 
-      - name: 'Benchmark Changes producer and worker overhead'
-        if: github.event_name != 'pull_request'
+      - name: Measure notification latency, producer overhead and matching
         working-directory: o
         env:
           ALMASI_PATH: ${{ env.CI_ROOT }}
-        run: python root/tests/_test_performance_sync_overhead.py --size 3000 --rounds 3
-
-      - name: Compare baseline and candidate in alternating rounds
-        if: github.event_name == 'pull_request'
         run: |
-          mkdir -p "$CI_ROOT/sync_baseline"
-          ln -s "$GITHUB_WORKSPACE/baseline_o" "$CI_ROOT/sync_baseline/almasi.o"
-          mkdir -p "$CI_ROOT/sync_baseline/almasi.a"
-          cp -a baseline_core/a.py baseline_core/lib baseline_core/root baseline_core/plugins baseline_core/requirements.txt "$CI_ROOT/sync_baseline/almasi.a/"
+          python root/tests/_test_performance_sync.py --size 3000 --rounds 5
+          python root/tests/_test_performance_sync_overhead.py --size 3000 --rounds 5
+          python root/tests/_test_performance_sync_overhead.py --size 300 --dispatch
+          python root/tests/_test_performance_write_tracking.py --size 1500 --rounds 5 --mode native
+          python root/tests/_test_performance_write_tracking.py --size 1500 --rounds 5 --mode stub
+          python root/tests/_test_performance_write_tracking.py --size 1500 --rounds 5 --mode tracked
 
-          python - <<'PY'
-          import json
-          import os
-          import statistics
-          import subprocess
-          import sys
 
-          workspace = os.environ['GITHUB_WORKSPACE']
-          temporary = os.environ['CI_ROOT']
-          runners = {
-              'master': os.path.join(workspace, 'baseline_o', 'root/tests/_test_performance_sync_overhead.py'),
-              'PR': os.path.join(workspace, 'o', 'root/tests/_test_performance_sync_overhead.py'),
-          }
-          environments = {
-              'master': {
-                  **os.environ,
-                  'PYTHONPATH': os.path.join(workspace, 'almasi'),
-                  'ALMASI_PATH': os.path.join(temporary, 'sync_baseline'),
-              },
-              'PR': {
-                  **os.environ,
-                  'PYTHONPATH': os.path.join(workspace, 'almasi'),
-                  'ALMASI_PATH': temporary,
-              },
-          }
-          cases = {
-              'worker': ['--_json', '--mode', 'worker'],
-              'subscriber': ['--_json', '--mode', 'subscriber'],
-              'paused': ['--_json', '--mode', 'paused'],
-              'dispatch': ['--dispatch'],
-          }
-          samples = {revision: {} for revision in environments}
-
-          for round_index in range(5):
-              revisions = tuple(environments)
-              if round_index % 2:
-                  revisions = tuple(reversed(revisions))
-              for revision in revisions:
-                  for case, arguments in cases.items():
-                      completed = subprocess.run(
-                          [sys.executable, runners[revision], '--size', '3000', *arguments],
-                          env=environments[revision], capture_output=True, text=True,
-                      )
-                      if completed.returncode:
-                          raise RuntimeError(completed.stdout + completed.stderr)
-                      values = json.loads(completed.stdout.strip().splitlines()[-1])
-                      for name, microseconds in values.items():
-                          samples[revision].setdefault(f'{case}/{name}', []).append(microseconds)
-              print(f'Round {round_index + 1}/5 complete', flush=True)
-
-          rows = ['| Operation | Master (us) | PR (us) | Delta |', '|---|---:|---:|---:|']
-          for name in samples['master']:
-              before = statistics.median(samples['master'][name])
-              after = statistics.median(samples['PR'][name])
-              rows.append(f'| {name} | {before:.3f} | {after:.3f} | {(after / before - 1) * 100:+.1f}% |')
-          report = '\n'.join(rows)
-          print(report)
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
-              stream.write(report + '\n')
-          PY
-
-      - name: Clean isolated local environment
-        if: always()
-        run: |
-          if [ -n "${CI_ROOT:-}" ]; then
-            rm -rf "$CI_ROOT"
-          fi

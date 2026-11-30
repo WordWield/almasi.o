@@ -13,9 +13,10 @@ import subprocess
 import sys
 import tempfile
 
-from types import SimpleNamespace
+from contextlib import nullcontext
+from types      import SimpleNamespace
 
-from almasi import o
+from almasi import a, o
 from _test_performance import TestPerformance
 
 
@@ -29,13 +30,7 @@ class TestPerformanceTracker(o.Tester):
 	# ----------------------------------------------------------------------
 	@classmethod
 	def measure(cls, size, workload, mode, profile_case=None, profile_top=20):
-		reads   = []
-		tracker = o.services.Tracker
-
-		if mode == 'r':
-			tracker._enter(reads)
-
-		try:
+		with a.services.Tracker.track_reads() if mode == 'r' else nullcontext() as resource:
 			results = TestPerformance.test_performance(
 				size,
 				workload,
@@ -43,9 +38,8 @@ class TestPerformanceTracker(o.Tester):
 				profile_case = profile_case,
 				profile_top  = profile_top,
 			)
-		finally:
-			if mode == 'r':
-				tracker._exit(reads)
+		if mode == 'r':
+			assert any(type(identifier) is int for identifier in resource.observed_ids)
 
 		return results
 
@@ -133,7 +127,7 @@ if __name__ == '__main__':
 				if completed.returncode:
 					raise RuntimeError(f'Benchmark {mode} failed:\n{completed.stderr}')
 
-				values = json.loads(completed.stdout)
+				values = json.loads(completed.stdout.strip().splitlines()[-1])
 
 				for operation, microseconds in values.items():
 					measurements[mode].setdefault(operation, []).append(microseconds)

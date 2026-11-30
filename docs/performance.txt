@@ -1,51 +1,56 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
-Complete native Resource, IPC and tracking test migration
-Measured O baseline: 55343f30c7ed95bd610c8e80f0ccae60fec057be
-Measured candidate: be28b519684b6fd42466d24eaa477289b89cfef7
+Migrate Resource diagnostic entry points and architecture documentation
+Measured O baseline: 4e716f3867fde6b55738a1c8009e38d8a30e9d02
+Measured candidate: 8e84aedad23dcc1bee7adc7d7395fda83caa5354
 Core dependency (both): 5f4e37db7e7596cd888d7493a7a13edfe115b961
 Almasi Loader revision: 42f45c8912ea48e07797378a94b159ad78a4bb11
 Measured: 2026-11-30 UTC
-Run: https://github.com/WordWield/almasi.o/actions/runs/46477551912/job/142055692512
+Run: https://github.com/WordWield/almasi.o/actions/runs/46482379409/job/142072846598
 Python 3.11.14; macOS 14.5 arm64
 Expanded graph workload; 5 alternating rounds; 1000 iterations;
 isolated LMDB per process; identical Core and loader.
 
 Native operation (us)           Baseline     Candidate       Delta
-list_getitem                     1.035958      1.021000      -1.44%
-list_setitem                    72.799000     72.364084      -0.60%
-dict_getitem                     1.901209      1.860709      -2.13%
-dict_setitem                    76.935125     80.457125      +4.58%
-object_attr_get                  0.040333      0.038916      -3.51%
-object_attr_set                154.510292    162.974500      +5.48%
-object_create                  182.465875    178.767292      -2.03%
-define                         159.983375    171.224584      +7.03%
+list_getitem                     1.047125      1.003750      -4.14%
+list_setitem                    82.102916     72.548792     -11.64%
+dict_getitem                     1.923542      1.905834      -0.92%
+dict_setitem                    82.879291     77.290916      -6.74%
+object_attr_get                  0.040083      0.041375      +3.22%
+object_attr_set                160.261209    156.406125      -2.41%
+object_create                  179.357916    177.487125      -1.04%
+define                         158.743167    156.491917      -1.42%
 
 Read-tracked operation (us)     Baseline     Candidate       Delta
-list_getitem                     1.897209      1.910167      +0.68%
-list_setitem                    77.510334     79.970458      +3.17%
-dict_getitem                     2.671875      2.685583      +0.51%
-dict_setitem                    78.614375     81.409458      +3.56%
-object_attr_get                  1.468708      1.477833      +0.62%
-object_attr_set                159.165334    161.781333      +1.64%
-object_create                  178.688375    178.569667      -0.07%
-define                         180.807167    172.835333      -4.41%
-installer_start               8760.166122   8911.834098      +1.73%
-installer_end                  415.249960    424.208120      +2.16%
+list_getitem                     1.882334      1.906584      +1.29%
+list_setitem                    84.110208     81.882875      -2.65%
+dict_getitem                     2.822334      2.718208      -3.69%
+dict_setitem                    85.400792     81.427000      -4.65%
+object_attr_get                  1.473792      1.474834      +0.07%
+object_attr_set                161.639750    165.293875      +2.26%
+object_create                  179.049250    197.194334     +10.13%
+define                         175.110500    185.545667      +5.96%
+installer_start               9012.707975   9517.291095      +5.60%
+installer_end                  418.292126    453.707995      +8.47%
 
-Native operation deltas: -3.51% to +7.03%; tracked: -4.41% to +3.56%.
-Installer start +1.73%, end +2.16%.
-Largest native increases: define +7.03%, object_attr_set +5.48%,
-dict_setitem +4.58%. No O production source differs between these
-two revisions, so these observations do not establish runtime regressions.
-This is not a comparison against pre-Resources master.
-
-All 90 focused methods passed. Complete native suite: 55 classes,
-535 methods (including inherited Core tests). The PR #18 disabled
-garbage restart test and its TODO remain unchanged.
-The final commit consolidates the measured candidate and restores
-the manual-only diagnostic workflow. Ordinary PR CI uses the same
-merged Core and loader. Python 3.13 O validation remains pending.
+Native operation deltas: -11.64% to +3.22%; tracked: -4.65% to +10.13%.
+Installer start +5.60%, end +8.47%. No O production source differs
+between these revisions; variations do not establish runtime regressions.
+All 90 focused methods and complete native suite (55 classes, 535 methods)
+passed. All four migrated diagnostic scripts passed their smoke runs
+(100 operations, one round; dispatch 20 iterations). Smoke timings
+are not full specialized benchmark measurements.
+The previous standard comparison against pre-Resources master used a
+different candidate Core (c1533070) and an unpinned Loader, and showed
+write increases of 32-44%. It is not a measurement of the final dependency
+combination. A corrected standard master comparison is required before
+assessing migration overhead. Performance optimization is a separate
+subsequent cycle, not part of this correctness-only candidate.
+The disabled PR #18 garbage test and TODO remain unchanged.
+The ordinary test workflow now installs the exact Loader as in the
+successful experimental run, rather than using an editable install.
+Final ordinary Python 3.11/3.13 tests and corrected master comparison
+remain pending.
 
 HISTORICAL NOTES (before per-commit policy)
 ----------------------------------------------------------------------
