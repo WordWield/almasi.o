@@ -21,7 +21,7 @@ This preserves explicit control of startup and avoids filesystem side effects wh
 These calls run after the Almasi application has been selected:
 
 ```python
-import o
+from almasi import o
 
 o.start()                  # Start the canonical/default ontology.
 
@@ -39,10 +39,10 @@ assert o['default'] is o
 The current startup signature is:
 
 ```python
-o.start(sync: bool = False, tree_mode: bool | None = None, multiprocess: bool = False)
+o.start(sync: bool = False, tree_mode: bool | None = None, multiprocess: bool = False, path: str | None = None)
 ```
 
-`start()` returns `None`; `fork(name)` returns a library instance. There is **no** public `path` argument.
+`start()` returns `None`; `fork(name)` returns a library instance. An explicit nonempty absolute path is supported; omit it for the default application-owned layout.
 
 **Not lazy startup:** `fork()` creates the in-memory namespace only. No LMDB is opened, no storage directory is created, and no ontology initialization occurs until the corresponding `start()` is called. Starting one fork does not start the others.
 
@@ -74,7 +74,7 @@ Here `o` means the **current fork-local O module binding** when called within th
 - `o.fork('alice').start()` uses `ontology/alice`.
 - An existing directory is reopened; an absent LMDB is created on startup.
 - The application root must be available via `o.__app__`. Otherwise `start()` raises `RuntimeError`.
-- Paths are chosen internally by O. Calling `start(path=...)` is no longer supported.
+- An explicit absolute path overrides the default layout.
 
 Older architecture notes referring to caller-relative paths or `start(path=...)` describe the previous API. These paths are not automatically migrated into the new per-world layout.
 
@@ -108,7 +108,7 @@ O resolves names against the source world for the current fork, rather than usin
        default/        alice/         bob/
 ```
 
-Each started world has its own resolved O types (including `T`), service singletons (including `Memory` and notification `Sync`), entity/cache state, `TREE_MODE`, and on-disk LMDB data. A type created in one world does not thereby appear in another. A write to Alice's LMDB is not a write to Bob's.
+Each started world has its own resolved O types (including `T`), service singletons (including `Memory` and notification ObjectChangeQueue), entity/cache state, `TREE_MODE`, and on-disk LMDB data. A type created in one world does not thereby appear in another. A write to Alice's LMDB is not a write to Bob's.
 
 Almasi provides runtime isolation through forked module globals, type identities, and service instances. O supplies its own startup and storage mapping. No source files, persistent records, or existing ontology graphs are copied by `fork()`.
 
@@ -118,7 +118,7 @@ Almasi provides runtime isolation through forked module globals, type identities
 
 1. Verify that the active Almasi application exists; derive and assign the fork's absolute `DATA_DIR`.
 2. Validate `tree_mode` (only `True`, `False`, or `None`).
-3. Initialize `Cache` and the in-process `Sync` worker on first start, then initialize or reopen `Memory` using the selected LMDB path and durability `sync` policy. The existing Sync worker is retained on Memory reopen.
+3. Initialize `Cache` and the in-process ObjectChangeQueue worker on first start, then initialize or reopen `Memory` using the selected LMDB path and durability `sync` policy. The existing queue worker is retained on Memory reopen.
 4. Read the stored `system/tree_mode` value and establish `o.TREE_MODE`; reject a conflicting explicit mode.
 5. Initialize `Id`, `Route`, and `Garbage`.
 6. Load ontology component classes; leave test-runner helper files outside fork startup.
@@ -146,7 +146,7 @@ The persisted mode is stored in that world's LMDB under `system/tree_mode`.
 - `sync=True` asks LMDB to synchronize commits for stronger crash durability.
 - Each world can choose its policy when opened. Changing policy requires an explicit reopening, not a casual mutation of a config value.
 
-LMDB's transaction guarantees remain distinct from whether a recent committed write survives a power failure. This `sync` parameter is unrelated to [O Sync change notifications](architecture.sync.md), which remain enabled.
+LMDB's transaction guarantees remain distinct from whether a recent committed write survives a power failure. This `sync` parameter is unrelated to [O change notifications](architecture.sync.md), which remain enabled.
 
 ## 8. Why `memory.py` did not change
 
@@ -174,6 +174,8 @@ This keeps fork branching out of persistence hot paths.
 | Migrating old on-disk layout | Not performed |
 | Cross-process cache invalidation | Not provided by this fork mechanism |
 | Authorization / tenant boundaries | Application responsibility |
+
+There is no public stop operation. Do not close Memory.env while its source manager remains registered. Combined Resource observation across independent stores is not guaranteed until IDs are globally unique.
 
 A fork is a strong organizational boundary for runtime and persisted ontology state, **not** by itself an access-control mechanism. Code holding references to several forks can access several worlds; isolate access at the application service/API layer.
 

@@ -1,8 +1,8 @@
 # ==============================================================================
-# TEST PERFORMANCE SYNC
+# TEST PERFORMANCE DELIVERY
 # ==============================================================================
 # Compare committed writes and notification latency with no delivery,
-# in-process Sync, and host-local IPC.
+# in-process Resource, and host-local IPC.
 # ==============================================================================
 
 import argparse
@@ -18,12 +18,22 @@ import time
 from queue import Queue
 from types import SimpleNamespace
 
-from almasi import o
-class TestPerformanceSync(o.Tester):
+from almasi import a, o
+class TestPerformanceDelivery(o.Tester):
 
 	# ======================================================================
 	# PRIVATE METHODS
 	# ======================================================================
+
+	# Ignore notifications only for diagnostic baselines.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _ignore(changes):
+		return None
+
+	@staticmethod
+	def _ignore_submission(changes, local):
+		return None
 
 	# Connect a second peer so IPC measures delivery through the relay.
 	# ----------------------------------------------------------------------
@@ -42,16 +52,16 @@ class TestPerformanceSync(o.Tester):
 	# ----------------------------------------------------------------------
 	@classmethod
 	def _measure(cls, mode, size, latency_samples):
-		with tempfile.TemporaryDirectory(prefix='o_perf_sync_') as directory:
+		with tempfile.TemporaryDirectory(prefix='o_perf_delivery_') as directory:
 			type(o).__app__ = SimpleNamespace(__lib_path__=directory)
 			o.start(multiprocess=mode == 'ipc')
 
 			memory = o.services.Memory
-			sync   = o.services.Sync
+			queue  = o.services.ObjectChangeQueue
 			result = {}
 
 			if mode == 'stub':
-				memory.sync = SimpleNamespace(publish_change=lambda ids, local=True: None)
+				memory.submit_changes = cls._ignore_submission
 
 			# Wait for each notification, not merely its queue insertion.
 			# --------------------------------------------------------------
@@ -62,13 +72,14 @@ class TestPerformanceSync(o.Tester):
 				else:
 					arrivals = Queue()
 					watched = set(range(1 << 60, (1 << 60) + latency_samples))
-					cancel = sync.subscribe(watched, arrivals.put)
+					resource = a.Resource(watched)
+					resource.subscribe(arrivals.put)
 
 				try:
 					for index in range(latency_samples):
 						owner_id = (1 << 60) + index
 						started  = time.perf_counter_ns()
-						sync.publish_change([owner_id], local=True)
+						queue.submit([owner_id], local=True)
 
 						if mode == 'ipc':
 							while True:
@@ -77,7 +88,7 @@ class TestPerformanceSync(o.Tester):
 								if json.loads(frame) == [owner_id]:
 									break
 						else:
-							assert arrivals.get(timeout=5) == frozenset({owner_id})
+							assert arrivals.get(timeout=5) == {owner_id: a.DataManager.CHANGED}
 
 						latencies.append((time.perf_counter_ns() - started) / 1000)
 				finally:
@@ -85,23 +96,25 @@ class TestPerformanceSync(o.Tester):
 						reader.close()
 						peer.close()
 					else:
-						cancel()
+						resource.unsubscribe()
 
 				result['delivery_latency'] = statistics.median(latencies)
 			else:
 				result['delivery_latency'] = None
 
-			# Observe normal local Sync delivery during the throughput run.
-			# Otherwise an unobserved Sync would correctly skip queueing.
+			# Observe the actual write owner during in-process throughput.
 			# --------------------------------------------------------------
-			observer = sync.subscribe(lambda ids: None) if mode == 'sync' else None
+			observer = a.Resource({12345}) if mode == 'resource' else None
+
+			if observer is not None:
+				observer.subscribe(cls._ignore)
 
 			# A separate LMDB commit and owner notification per mutation.
 			# --------------------------------------------------------------
 			started = time.perf_counter_ns()
 
 			for index in range(size):
-				memory.set('sync/perf/single', index, 12345)
+				memory.set('delivery/perf/single', index, 12345)
 
 			result['write_single'] = (time.perf_counter_ns() - started) / (1000 * size)
 
@@ -111,12 +124,13 @@ class TestPerformanceSync(o.Tester):
 
 			with memory.write():
 				for index in range(size):
-					memory.set('sync/perf/batch', index, 12345)
+					memory.set('delivery/perf/batch', index, 12345)
 
 			result['write_batch'] = (time.perf_counter_ns() - started) / (1000 * size)
 
 			if observer is not None:
-				observer()
+				queue._queue.flush()
+				observer.unsubscribe()
 
 			memory.env.close()
 
@@ -126,7 +140,7 @@ class TestPerformanceSync(o.Tester):
 	# PUBLIC METHODS
 	# ======================================================================
 
-	# Measure the current implementation without historical Sync internals.
+	# Measure the current implementation without historical Changes internals.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def measure(cls, mode, size, latency_samples):
@@ -140,7 +154,7 @@ if __name__ == '__main__':
 	parser.add_argument('--size', type=int, default=10000)
 	parser.add_argument('--rounds', type=int, default=5)
 	parser.add_argument('--latency-samples', type=int, default=100)
-	parser.add_argument('--mode', choices=('all', 'stub', 'sync', 'ipc'), default='all')
+	parser.add_argument('--mode', choices=('all', 'stub', 'resource', 'ipc'), default='all')
 	parser.add_argument('--_json', action='store_true', help=argparse.SUPPRESS)
 	args = parser.parse_args()
 
@@ -148,9 +162,9 @@ if __name__ == '__main__':
 		parser.error('size, rounds and latency-samples must be positive')
 
 	if args._json:
-		print(json.dumps(TestPerformanceSync.measure(args.mode, args.size, args.latency_samples)))
+		print(json.dumps(TestPerformanceDelivery.measure(args.mode, args.size, args.latency_samples)))
 	else:
-		modes   = ('stub', 'sync', 'ipc') if args.mode == 'all' else (args.mode,)
+		modes   = ('stub', 'resource', 'ipc') if args.mode == 'all' else (args.mode,)
 		runner  = os.path.abspath(__file__)
 		samples = {mode: {} for mode in modes}
 
@@ -198,6 +212,6 @@ if __name__ == '__main__':
 				print(f'{mode:8}   {columns[0]:22} {columns[1]:22} {columns[2]}')
 
 		print()
-		print('stub = LMDB + owner tracking, no Sync delivery')
-		print('sync = in-process Sync with observer; ipc = Sync plus relay and a second socket peer')
-		print('Delivery latency: local callback (sync) or peer frame receipt (ipc).')
+		print('stub = LMDB + owner tracking, no queue submission')
+		print('sync = in-process Changes with observer; ipc = Changes plus relay and a second socket peer')
+		print('Delivery latency: local callback (resource) or peer frame receipt (ipc).')

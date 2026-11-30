@@ -7,35 +7,54 @@
 import asyncio
 import tempfile
 import threading
-import time
 
 from concurrent.futures import ThreadPoolExecutor
-from types import DynamicClassAttribute, SimpleNamespace
-from unittest.mock import patch
+from types import DynamicClassAttribute
 
-from contextlib import contextmanager
+from almasi import a, o
 
-from almasi import o
+
 class TestTracker(o.Tester):
-	# Observe interceptor behavior without creating a computed resource.
-	# ----------------------------------------------------------------------
-	@classmethod
-	@contextmanager
-	def _track_reads(cls, reads, tracker=None):
-		tracker = o.services.Tracker if tracker is None else tracker
-		tracker._enter(reads)
-		try:
-			yield reads
-		finally:
-			tracker._exit(reads)
 
 	RUNTIME_PREFIX = 'o_tracker_'
+
+	# ======================================================================
+	# PRIVATE METHODS
+	# ======================================================================
+
+	# Collect reads in one of two overlapping thread scopes.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def _read_thread(cls, item, barrier):
+		with a.services.Tracker.track_reads() as resource:
+			barrier.wait(timeout=10)
+			item.value
+			item.value
+
+		return resource.observed_ids
+
+	# Collect reads across an async task suspension.
+	# ----------------------------------------------------------------------
+	@classmethod
+	async def _read_task(cls, item):
+		with a.services.Tracker.track_reads() as resource:
+			item.value
+			await asyncio.sleep(0)
+			item.value
+
+		return resource.observed_ids
+
+	# Interleave two independent read scopes on one thread.
+	# ----------------------------------------------------------------------
+	@classmethod
+	async def _read_tasks(cls, first, other):
+		return await asyncio.gather(cls._read_task(first), cls._read_task(other))
 
 	# ======================================================================
 	# PUBLIC METHODS
 	# ======================================================================
 
-	# Preserve the order and repetition of cached attribute reads.
+	# Collect distinct identities from repeated cached attribute reads.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def test_cached_field_reads(cls):
@@ -45,16 +64,15 @@ class TestTracker(o.Tester):
 			Model = o.T.extend('TrackerCachedReads', value=int)
 			first = Model(value=11)
 			other = Model(value=22)
-			reads = []
 
-			with cls._track_reads(reads):
+			with a.services.Tracker.track_reads() as reads:
 				assert first.value == 11
 				assert other.value == 22
 				assert first.value == 11
 
-			assert reads == [first.id, other.id, first.id]
+			assert reads.observed_ids == {first.id, other.id}
 			assert first.value == 11
-			assert reads == [first.id, other.id, first.id]
+			assert reads.observed_ids == {first.id, other.id}
 		finally:
 			cls._restore_runtime(state)
 
@@ -67,14 +85,13 @@ class TestTracker(o.Tester):
 		try:
 			Model  = o.T.extend('TrackerCacheMiss', value=int)
 			item   = Model(value=5)
-			reads  = []
 			del item.__dict__['value']
 
-			with cls._track_reads(reads):
+			with a.services.Tracker.track_reads() as reads:
 				assert item.value == 5
 				assert item.value == 5
 
-			assert reads == [item.id, item.id]
+			assert reads.observed_ids == {item.id}
 		finally:
 			cls._restore_runtime(state)
 
@@ -88,15 +105,14 @@ class TestTracker(o.Tester):
 			Base   = o.T.extend('TrackerInheritedBase', value=o.F(int, default=17))
 			Child  = Base.extend('TrackerInheritedChild', other=int)
 			item   = Child(other=9)
-			reads  = []
 
-			with cls._track_reads(reads):
+			with a.services.Tracker.track_reads() as reads:
 				assert Base.value == 17
 				assert Child.value == 17
 				assert item.value == 17
 				assert item.other == 9
 
-			assert reads == [item.id, item.id]
+			assert reads.observed_ids == {item.id}
 		finally:
 			cls._restore_runtime(state)
 
@@ -107,9 +123,8 @@ class TestTracker(o.Tester):
 		state = cls._patch_runtime()
 
 		try:
-			reads = []
 
-			with cls._track_reads(reads):
+			with a.services.Tracker.track_reads() as reads:
 				Model = o.T.extend('TrackerNewClassInScope', value=int)
 				item  = Model(value=8)
 
@@ -117,7 +132,7 @@ class TestTracker(o.Tester):
 				Model.extra = o.F(str, default='hello')
 				assert item.extra == 'hello'
 
-			assert [entity_id for entity_id in reads if entity_id == item.id] == [item.id, item.id]
+			assert item.id in reads.observed_ids
 			assert item.extra == 'hello'
 		finally:
 			cls._restore_runtime(state)
@@ -130,15 +145,13 @@ class TestTracker(o.Tester):
 
 		try:
 			items = o.List([1, 2])
-			reads = []
 
-			with cls._track_reads(reads):
+			with a.services.Tracker.track_reads() as reads:
 				assert items[0] == 1
 				assert len(items) == 2
 				assert list(items) == [1, 2]
 
-			assert len(reads) >= 3
-			assert set(reads) == {items.id}
+			assert reads.observed_ids == {items.id}
 		finally:
 			cls._restore_runtime(state)
 
@@ -150,17 +163,15 @@ class TestTracker(o.Tester):
 
 		try:
 			mapping = o.Dict({'a': 1})
-			reads   = []
 
-			with cls._track_reads(reads):
+			with a.services.Tracker.track_reads() as reads:
 				assert mapping['a'] == 1
 				assert 'a' in mapping
 				assert len(mapping) == 1
 				assert list(mapping.keys()) == ['a']
 				assert list(mapping.items()) == [('a', 1)]
 
-			assert len(reads) >= 5
-			assert set(reads) == {mapping.id}
+			assert reads.observed_ids == {mapping.id}
 		finally:
 			cls._restore_runtime(state)
 
@@ -172,16 +183,15 @@ class TestTracker(o.Tester):
 
 		try:
 			mapping = o.Dict({'a': 1})
-			reads   = []
 
-			with cls._track_reads(reads):
+			with a.services.Tracker.track_reads() as reads:
 				assert 'a' in mapping
 
-			assert reads == [mapping.id]
+			assert reads.observed_ids == {mapping.id}
 		finally:
 			cls._restore_runtime(state)
 
-	# Forward nested observations to every matching scope in lexical order.
+	# Collect nested observations in every matching scope.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def test_nested_scopes(cls):
@@ -191,20 +201,18 @@ class TestTracker(o.Tester):
 			Model        = o.T.extend('TrackerNested', value=int)
 			first        = Model(value=1)
 			other        = Model(value=2)
-			outer_reads  = []
-			inner_reads  = []
 			
-			with cls._track_reads(outer_reads):
+			with a.services.Tracker.track_reads() as outer_reads:
 				first.value
 
-				with cls._track_reads(inner_reads):
+				with a.services.Tracker.track_reads() as inner_reads:
 					other.value
 					other.value = 4
 
 				first.value
 
-			assert [entity_id for entity_id in outer_reads if entity_id in (first.id, other.id)] == [first.id, other.id, first.id]
-			assert [entity_id for entity_id in inner_reads if entity_id == other.id] == [other.id]
+			assert {first.id, other.id} <= outer_reads.observed_ids
+			assert other.id in inner_reads.observed_ids
 		finally:
 			cls._restore_runtime(state)
 
@@ -217,14 +225,13 @@ class TestTracker(o.Tester):
 		try:
 			Model           = o.T.extend('TrackerException', value=int)
 			item            = Model(value=1)
-			tracker         = o.services.Tracker
+			tracker         = a.services.Tracker
 			original_save   = o.List.__dict__['__save_items__']
 			original_publish = o.TMeta.__dict__['__publish_field__']
-			reads           = []
 			failed          = False
 
 			try:
-				with cls._track_reads(reads):
+				with a.services.Tracker.track_reads() as reads:
 					assert isinstance(Model.__dict__['value'], DynamicClassAttribute)
 					assert isinstance(o.List.__dict__['__items__'], DynamicClassAttribute)
 					item.value
@@ -233,7 +240,7 @@ class TestTracker(o.Tester):
 				failed = True
 
 			assert failed
-			assert reads == [item.id]
+			assert reads.observed_ids == set()
 			assert 'value' not in Model.__dict__
 			assert '__items__' not in o.List.__dict__
 			assert o.List.__dict__['__save_items__'] is original_save
@@ -241,24 +248,24 @@ class TestTracker(o.Tester):
 		finally:
 			cls._restore_runtime(state)
 
-	# Reject non-list read identity outputs without patching classes.
+	# Reject unsupported tracking targets and restore interception.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def test_invalid_tracking_arguments(cls):
-		tracker = o.services.Tracker
+		tracker = a.services.Tracker
 
 		for ids in ([], (), 'ids', {}):
 			failed = False
 
 			try:
 				with tracker.track_reads(ids):
-					assert False
+					assert ids is not None
 			except (TypeError, AttributeError):
 				failed = True
 
 			assert failed
 
-		assert tracker._active_count == 0
+		assert '__items__' not in o.List.__dict__
 
 	# Separate simultaneous callers even when class descriptors are shared.
 	# ----------------------------------------------------------------------
@@ -271,23 +278,13 @@ class TestTracker(o.Tester):
 			first   = Model(value=1)
 			other   = Model(value=2)
 			barrier = threading.Barrier(2)
-			reads_a = []
-			reads_b = []
-
-			def worker(item, reads):
-				with cls._track_reads(reads):
-					barrier.wait(timeout=10)
-					item.value
-					item.value
 
 			with ThreadPoolExecutor(max_workers=2) as pool:
-				first_job = pool.submit(worker, first, reads_a)
-				other_job = pool.submit(worker, other, reads_b)
-				first_job.result(timeout=15)
-				other_job.result(timeout=15)
+				first_job = pool.submit(cls._read_thread, first, barrier)
+				other_job = pool.submit(cls._read_thread, other, barrier)
 
-			assert reads_a == [first.id, first.id]
-			assert reads_b == [other.id, other.id]
+				assert first_job.result(timeout=15) == {first.id}
+				assert other_job.result(timeout=15) == {other.id}
 		finally:
 			cls._restore_runtime(state)
 
@@ -301,22 +298,11 @@ class TestTracker(o.Tester):
 			Model   = o.T.extend('TrackerAsync', value=int)
 			first   = Model(value=1)
 			other   = Model(value=2)
-			reads_a = []
-			reads_b = []
 
-			async def worker(item, reads):
-				with cls._track_reads(reads):
-					item.value
-					await asyncio.sleep(0)
-					item.value
+			first_ids, other_ids = asyncio.run(cls._read_tasks(first, other))
 
-			async def run():
-				await asyncio.gather(worker(first, reads_a), worker(other, reads_b))
-
-			asyncio.run(run())
-
-			assert reads_a == [first.id, first.id]
-			assert reads_b == [other.id, other.id]
+			assert first_ids == {first.id}
+			assert other_ids == {other.id}
 		finally:
 			cls._restore_runtime(state)
 
@@ -332,9 +318,8 @@ class TestTracker(o.Tester):
 			items           = o.List([1])
 			original_assign = o.T.__dict__['__setattr__']
 			original_save   = o.List.__dict__['__save_items__']
-			reads           = []
 
-			with cls._track_reads(reads):
+			with a.services.Tracker.track_reads() as reads:
 				assert isinstance(Model.__dict__['value'], DynamicClassAttribute)
 				assert isinstance(o.List.__dict__['__items__'], DynamicClassAttribute)
 				assert o.T.__dict__['__setattr__'] is original_assign
@@ -344,54 +329,33 @@ class TestTracker(o.Tester):
 				item.value = 2
 				items.append(3)
 
-			assert reads.count(item.id) >= 1
-			assert reads.count(items.id) >= 1
+			assert item.id in reads.observed_ids
+			assert items.id in reads.observed_ids
 			assert o.List.__dict__['__save_items__'] is original_save
 		finally:
 			cls._restore_runtime(state)
 
-	# A fork's tracker must observe only its own ontology objects.
+	# Collect file and object identities in the same Core scope.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def test_forked_ontologies_keep_trackers_isolated(cls):
-		with tempfile.TemporaryDirectory(prefix='o_tracker_forks_') as directory:
-			app   = SimpleNamespace(__lib_path__=directory)
-			alice = o.fork(f'tracker_alice_{time.time_ns()}')
-			bob   = o.fork(f'tracker_bob_{time.time_ns()}')
+	def test_mixed_read_tracking(cls):
+		state = cls._patch_runtime()
 
-			with patch.object(type(o), '__app__', app):
-				try:
-					alice.start()
-					bob.start()
+		try:
+			with tempfile.TemporaryDirectory() as root:
+				directory = a.Directory(a, root, 'tracking.mixed')
+				Model     = o.T.extend('TrackerMixedReads', value=int)
+				item      = Model(value=7)
 
-					Alice  = alice.T.extend('TrackerForkPerson', value=int)
-					Bob    = bob.T.extend('TrackerForkPerson', value=int)
-					first  = Alice(value=1)
-					second = Bob(value=2)
-					reads_a  = []
-					reads_b  = []
+				directory.write('value.json', 11)
 
-					assert alice.T is not bob.T
-					assert alice.services.Tracker is not bob.services.Tracker
+				with a.services.Tracker.track_reads() as resource:
+					assert directory.read('value.json') == 11
+					assert item.value == 7
 
-					with cls._track_reads(reads_a, alice.services.Tracker):
-						assert second.value == 2
-						second.value = 3
-						assert reads_a == []
-
-						with cls._track_reads(reads_b, bob.services.Tracker):
-							assert first.value == 1
-							assert second.value == 3
-							first.value = 4
-							second.value = 5
-
-						assert [entity_id for entity_id in reads_a if entity_id == first.id] == [first.id], (reads_a, reads_b, first.id, second.id)
-						assert [entity_id for entity_id in reads_b if entity_id == second.id] == [second.id]
-				finally:
-					for world in (alice, bob):
-						if 'env' in world.services.Memory.__dict__:
-							world.services.Memory.env.close()
-
+				assert resource.observed_ids == {directory.join('value.json'), item.id}
+		finally:
+			cls._restore_runtime(state)
 
 
 if __name__ == '__main__':

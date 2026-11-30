@@ -2,12 +2,13 @@ name: O performance
 
 on:
   pull_request:
-    branches: [master]
+    branches: [master, split-inner-outer-changes]
   workflow_dispatch:
 
 jobs:
   compare:
-    runs-on: ubuntu-latest
+    name: 'almasi.o: Standard master comparison'
+    runs-on: self-hosted
     steps:
       - name: Checkout PR
         uses: actions/checkout@v4
@@ -24,20 +25,42 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi
-          ref: master
-          path: almasi
+          ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
+          path: loader
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Checkout candidate Core
+        uses: actions/checkout@v4
         with:
-          python-version: '3.12'
+          repository: WordWield/almasi.a
+          ref: 5f4e37db7e7596cd888d7493a7a13edfe115b961
+          path: core
+
+      - name: Checkout baseline Core
+        uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.a
+          ref: abc9371ee59c2cd14d24646a0142a39166c6eb9c
+          path: baseline_core
+
+      - name: Prepare isolated local Python
+        run: |
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          python_bin="$(command -v python3.11)"
+          ci_root="$(mktemp -d "$RUNNER_TEMP/almasi-ci.XXXXXX")"
+          echo "CI_ROOT=$ci_root" >> "$GITHUB_ENV"
+          "$python_bin" -m venv "$ci_root/venv"
+          echo "$ci_root/venv/bin" >> "$GITHUB_PATH"
+          "$ci_root/venv/bin/python" --version
 
       - name: Install dependencies
         run: |
-          python -m pip install -e ./almasi -r ./after/requirements.txt
-          mkdir -p "$RUNNER_TEMP/before" "$RUNNER_TEMP/after"
-          ln -s "$GITHUB_WORKSPACE/before" "$RUNNER_TEMP/before/almasi.o"
-          ln -s "$GITHUB_WORKSPACE/after" "$RUNNER_TEMP/after/almasi.o"
+          python -m pip install ./loader -r ./core/requirements.txt -r ./after/requirements.txt
+          mkdir -p "$CI_ROOT/before" "$CI_ROOT/after"
+          ln -s "$GITHUB_WORKSPACE/before" "$CI_ROOT/before/almasi.o"
+          ln -s "$GITHUB_WORKSPACE/after" "$CI_ROOT/after/almasi.o"
+          mkdir -p "$CI_ROOT/before/almasi.a" "$CI_ROOT/after/almasi.a"
+          cp -a baseline_core/a.py baseline_core/lib baseline_core/root baseline_core/plugins baseline_core/requirements.txt "$CI_ROOT/before/almasi.a/"
+          cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/after/almasi.a/"
 
       - name: Benchmark the actual baseline and candidate
         run: |
@@ -49,11 +72,8 @@ jobs:
           import sys
 
           workspace = os.environ['GITHUB_WORKSPACE']
-          temporary = os.environ['RUNNER_TEMP']
-          revisions = {
-              'before': 'almasi',
-              'after':  'almasi',
-          }
+          temporary = os.environ['CI_ROOT']
+          revisions = ('before', 'after')
           samples = {revision: [] for revision in revisions}
 
           for round_index in range(5):
@@ -61,10 +81,8 @@ jobs:
 
               for revision in order:
                   root = os.path.join(workspace, revision)
-                  core = os.path.join(workspace, revisions[revision])
                   env = {
                       **os.environ,
-                      'PYTHONPATH': core,
                       'ALMASI_PATH': os.path.join(temporary, revision),
                       'PYTHONHASHSEED': str(round_index),
                   }
@@ -95,3 +113,10 @@ jobs:
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
               stream.write(report + '\n')
           PY
+
+      - name: Clean isolated local environment
+        if: always()
+        run: |
+          if [ -n "${CI_ROOT:-}" ]; then
+            rm -rf "$CI_ROOT"
+          fi

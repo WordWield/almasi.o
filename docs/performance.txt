@@ -1,29 +1,54 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
-File.read migration in ontology startup
-Measured O candidate: 9c02bcfef79517291333ab2c77e2ee1543539823
-Baseline O: 63362e99bba99e0423eb55c7c405c4c7227cc256
-Almasi Loader revision: 42f45c8912ea48e07797378a94b159ad78a4bb11
-Core master observed before removal: 53fdbab3ad1a2e9ddb585633d1d3311404e67612
-Run: https://github.com/WordWield/almasi.o/actions/runs/46300760570
-Measured: 2026-11-29 UTC
-Python 3.12.16; GitHub Actions Ubuntu; expanded graph workload;
-5 alternating rounds, 1000 iterations, median us/operation.
-Core was resolved through the Loader, not pinned by the workflow.
+Inherit the Core ChangeQueue default of 100 ms; remove O's 0.1 ms override.
+Measured master O: 98e5b3176bb59476f22d6d5d8168828f1fc0afc7
+Measured previous O (0.1 ms): b16c1e5849d9388233c27f53b9ae39c04030854e
+Measured candidate O (100 ms): 1a3c15cdb03ae336fdaa1716873ec48dabe91495
+Master Core: abc9371ee59c2cd14d24646a0142a39166c6eb9c
+Previous and candidate Core: 5f4e37db7e7596cd888d7493a7a13edfe115b961
+Almasi Loader (all): 42f45c8912ea48e07797378a94b159ad78a4bb11
+Measured: 2026-11-30 UTC
+Run: https://github.com/WordWield/almasi.o/actions/runs/46486177770/job/142086248374
+Python 3.11.14; self-hosted macOS ARM64 runner.
+Expanded graph workload; 5 rounds of 1000 operations per revision;
+rotating/reversed order, independent LMDB per process, pinned dependencies.
+Identical standard benchmark source in all three revisions.
 
-Operation              Baseline    Candidate    Delta
-list_getitem              0.824        0.818     -0.8%
-list_setitem            142.179      138.726     -2.4%
-dict_getitem              1.816        1.880     +3.5%
-dict_setitem            144.079      143.095     -0.7%
-object_attr_get           0.031        0.031     +1.5%
-object_attr_set         310.241      305.224     -1.6%
-object_create           366.464      369.460     +0.8%
-define                  358.839      361.274     +0.7%
+Native operation (us)           Master        0.1 ms        100 ms    vs Master     vs 0.1 ms
+list_getitem                     0.565750      0.529291      0.546000       -3.49%        +3.16%
+list_setitem                    52.147167     69.275750     52.312500       +0.32%       -24.49%
+dict_getitem                     0.875750      0.914250      0.880250       +0.51%        -3.72%
+dict_setitem                    55.622042     75.463417     55.641583       +0.04%       -26.27%
+object_attr_get                  0.036750      0.043500      0.036667       -0.23%       -15.71%
+object_attr_set                116.771250    148.695333    116.577208       -0.17%       -21.60%
+object_create                  136.221000    171.797875    133.097958       -2.29%       -22.53%
+define                         122.455125    153.300166    127.931292       +4.47%       -16.55%
 
-The benchmark completed before the owner suspended mandatory benchmark
-execution. The runtime change is identical to the measured candidate.
-The coordinated Core removal is not included in this measurement.
+Native operation medians vs master range from -3.49% to +4.47%.
+The earlier 25-39% creation and mutation regressions no longer appear.
+Class.define has the largest remaining increase (+4.47%); List.get
+and Object.create improved in this run. These are measured medians,
+not proof that small differences are statistically significant.
+
+The separate worker-isolation experiment
+https://github.com/WordWield/almasi.o/actions/runs/46484502679/job/142080322332
+measured List.set at 54.975 us (master), 72.380 us (0.1 ms),
+54.451 us (candidate with stubbed submission), and 55.009 us (candidate
+with paused worker and real submission). This localized the previous
+List.set regression to concurrent delivery work. The 100 ms candidate
+removes the override, not delivery, tracking or remote invalidation.
+No additional filtering or subscription state is introduced.
+
+Native benchmark measures operation latency, not total time to drain
+the queue. Long-running producer/worker CPU, delivery counts, drained
+throughput, local and IPC callback latency, and read tracking overhead
+remain for the separate A/O optimization cycle. No claim that all
+background costs have been eliminated.
+
+Candidate correctness: Python 3.11.14, all 55 test classes / 535 methods
+passed in the same run. Final PR matrix and review remain to be verified.
+The disabled PR #18 garbage test and TODO remain unchanged.
+Earlier performance records are retained in Git history.
 
 HISTORICAL NOTES (before per-commit policy)
 ----------------------------------------------------------------------

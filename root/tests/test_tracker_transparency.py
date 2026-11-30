@@ -7,21 +7,12 @@
 
 import time
 
-from contextlib import nullcontext, contextmanager
+from contextlib import nullcontext
 
-from almasi import o
+from almasi import a, o
+
+
 class TestTrackerTransparency(o.Tester):
-	# Observe interceptor behavior without creating a computed resource.
-	# ----------------------------------------------------------------------
-	@classmethod
-	@contextmanager
-	def _track_reads(cls, reads, tracker=None):
-		tracker = o.services.Tracker if tracker is None else tracker
-		tracker._enter(reads)
-		try:
-			yield reads
-		finally:
-			tracker._exit(reads)
 
 	RUNTIME_PREFIX = 'o_tracker_transparency_'
 
@@ -32,11 +23,11 @@ class TestTrackerTransparency(o.Tester):
 	# Select an optional tracking scope without changing the tested operation.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def _scope(cls, mode, reads, writes):
+	def _scope(cls, mode):
 		scope = nullcontext()
 
 		if mode == 'r':
-			scope = cls._track_reads(reads)
+			scope = a.services.Tracker.track_reads()
 
 		return scope
 
@@ -62,14 +53,12 @@ class TestTrackerTransparency(o.Tester):
 		items  = o.List([3, 1, 2])
 		notes  = o.Dict({'a': 1, 'b': 2})
 		atom   = o.Str('alex')
-		reads  = []
-		writes = []
 
 		# The next read must use O's persisted cache-miss path.
 		# ----------------------------------------------------------------------
 		person.__dict__.pop('value', None)
 
-		with cls._scope(mode, reads, writes):
+		with cls._scope(mode):
 			before = (
 				Model.label,
 				person.value,
@@ -150,11 +139,9 @@ class TestTrackerTransparency(o.Tester):
 		person = Model(value=5)
 		items  = o.List([1, 2])
 		notes  = o.Dict({'a': 1})
-		reads  = []
-		writes = []
 		errors = []
 
-		with cls._scope(mode, reads, writes):
+		with cls._scope(mode):
 			errors.append(cls._error(lambda: items[100]))
 			errors.append(cls._error(lambda: notes['absent']))
 			errors.append(cls._error(lambda: delattr(notes, 'absent')))
@@ -186,10 +173,8 @@ class TestTrackerTransparency(o.Tester):
 	def _run_schema_changes(cls, mode):
 		name   = f'TrackerTransparencySchema{time.time_ns()}'
 		Base   = o.T.extend(name, count=o.F(int, default=3))
-		reads  = []
-		writes = []
 
-		with cls._scope(mode, reads, writes):
+		with cls._scope(mode):
 			Child    = Base.extend('Child', title=o.F(str, default='initial'))
 			instance = Child()
 			before   = (Base.count, Child.count, instance.count, instance.title)
@@ -233,10 +218,8 @@ class TestTrackerTransparency(o.Tester):
 		person = Model(value=4, label='saved')
 		items  = o.List([1, 2, 3])
 		notes  = o.Dict({'a': 1, 'b': 2})
-		reads  = []
-		writes = []
 
-		with cls._scope(mode, reads, writes):
+		with cls._scope(mode):
 			person.value = 5
 			items[0] = 7
 			notes['a'] = 9

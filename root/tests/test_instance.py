@@ -8,7 +8,7 @@ import os
 
 from queue import Queue
 
-from almasi import o
+from almasi import a, o
 UNDEFINED = o.Undefined
 
 
@@ -489,38 +489,34 @@ class TestInstance(o.Tester):
 		finally:
 			cls._restore_runtime(state)
 
-	# Attribute updates and deletion publish their owner through Sync.
+	# Attribute updates and deletion reach an observed instance.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def test_sync_receives_attr_transitions(cls):
+	def test_resource_receives_attr_transitions(cls):
 		state    = cls._patch_runtime()
-		sync     = o.services.Sync
+		queue    = o.services.ObjectChangeQueue._queue
 		received = Queue()
-		callback = None
+		resource = a.Resource()
 
 		try:
 			root_name = os.path.basename(state['root'])
 			Tracked   = o.T.extend(f'Tracked_{root_name}', foo=str)
 			x         = Tracked(foo='a')
-			checkpoint = Queue()
-			barrier    = sync.subscribe(checkpoint.put)
-			sync.publish_change([x.id], local=True)
+			queue.flush()
 
-			while x.id not in checkpoint.get(timeout=2):
-				pass
+			with a.services.Tracker.track_reads(resource):
+				assert x.foo == 'a'
 
-			barrier()
-			callback = sync.subscribe({x.id}, received.put)
+			resource.subscribe(received.put)
 
 			x.foo = 'b'
-			assert x.id in received.get(timeout=2)
+			assert received.get(timeout=2) == {x.id: a.DataManager.CHANGED}
 
 			del x.foo
-			assert x.id in received.get(timeout=2)
+			assert received.get(timeout=2) == {x.id: a.DataManager.CHANGED}
 		finally:
-			if callback is not None:
-				callback()
-
+			resource.unsubscribe()
+			queue.flush()
 			cls._restore_runtime(state)
 
 	# ----------------------------------------------------------------------

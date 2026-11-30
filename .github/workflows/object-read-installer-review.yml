@@ -1,0 +1,155 @@
+name: O read installer review
+on:
+  workflow_dispatch:
+
+jobs:
+  compare:
+    name: 'almasi.o: Resource delivery and tracking tests'
+    runs-on: self-hosted
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: after
+      - uses: actions/checkout@v4
+        with:
+          ref: 4e716f3867fde6b55738a1c8009e38d8a30e9d02
+          path: before
+      - uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.a
+          ref: 5f4e37db7e7596cd888d7493a7a13edfe115b961
+          path: core
+      - uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi
+          ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
+          path: loader
+      - name: Prepare identical dependencies
+        run: |
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          ci_root="$(mktemp -d "$RUNNER_TEMP/almasi-o-installer.XXXXXX")"
+          echo "CI_ROOT=$ci_root" >> "$GITHUB_ENV"
+          python3.11 -m venv "$ci_root/venv"
+          echo "$ci_root/venv/bin" >> "$GITHUB_PATH"
+          "$ci_root/venv/bin/python" --version
+          "$ci_root/venv/bin/python" -m pip install ./loader -r ./core/requirements.txt -r ./after/requirements.txt
+          for revision in before after; do
+            mkdir -p "$ci_root/$revision/almasi.a"
+            cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$ci_root/$revision/almasi.a/"
+            ln -s "$GITHUB_WORKSPACE/$revision" "$ci_root/$revision/almasi.o"
+          done
+      - name: Compare standard workload and real tracking
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import platform
+          import statistics
+          import subprocess
+          import sys
+
+          print(sys.version, platform.platform(), flush=True)
+          probe = '''
+          import json
+          import runpy
+          import statistics
+          import sys
+          import tempfile
+          import timeit
+          from contextlib import nullcontext
+          from types import SimpleNamespace
+          from almasi import a, o
+
+          runner, mode = sys.argv[1:]
+          benchmark = runpy.run_path(runner)['TestPerformance']
+          with tempfile.TemporaryDirectory() as directory:
+              type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+              o.start(tree_mode=False)
+              tracker = a.services.Tracker
+              manager = o.services.ObjectManager
+              original = o.TMeta.__dict__['__publish_field__']
+              try:
+                  with tracker.track_reads() if mode == 'tracked' else nullcontext() as resource:
+                      results = benchmark.test_performance(1000, 'expanded', quiet=True)
+                  if mode == 'tracked':
+                      assert any(type(identifier) is int for identifier in resource.observed_ids)
+                      assert o.TMeta.__dict__['__publish_field__'] is original
+                      starts, ends = [], []
+                      for _ in range(15):
+                          start = timeit.default_timer()
+                          manager._start_read_tracking(tracker._record_reads)
+                          middle = timeit.default_timer()
+                          manager._end_read_tracking()
+                          end = timeit.default_timer()
+                          starts.append((middle - start) * 1e6)
+                          ends.append((end - middle) * 1e6)
+                      results['installer_start'] = statistics.median(starts)
+                      results['installer_end'] = statistics.median(ends)
+                  print(json.dumps(results), flush=True)
+              finally:
+                  o.services.Memory.env.close()
+          '''
+          samples = {(revision, mode): [] for revision in ('before', 'after') for mode in ('native', 'tracked')}
+          for round_index in range(5):
+              order = tuple(samples) if round_index % 2 == 0 else tuple(reversed(samples))
+              for revision, mode in order:
+                  runner = os.path.join(os.environ['GITHUB_WORKSPACE'], revision, 'root/tests/_test_performance.py')
+                  env = {**os.environ, 'ALMASI_PATH': os.path.join(os.environ['CI_ROOT'], revision), 'PYTHONHASHSEED': str(round_index)}
+                  run = subprocess.run([sys.executable, '-c', probe, runner, mode], env=env, capture_output=True, text=True)
+                  if run.returncode:
+                      raise RuntimeError(run.stdout + run.stderr)
+                  result = json.loads(run.stdout.strip().splitlines()[-1])
+                  samples[revision, mode].append(result)
+                  print(round_index, revision, mode, result, flush=True)
+          for mode in ('native', 'tracked'):
+              print('RESULT', mode, flush=True)
+              for key in samples['before', mode][0]:
+                  before, after = (statistics.median(row[key] for row in samples[revision, mode]) for revision in ('before', 'after'))
+                  print(f'| {key} | {before:.6f} | {after:.6f} | {(after / before - 1) * 100:+.2f}% |', flush=True)
+          PY
+      - name: Verify native resource integration
+        run: |
+          ALMASI_PATH="$CI_ROOT/after" python - <<'PY'
+          import sys
+          import tempfile
+          from types import SimpleNamespace
+          from almasi import o
+          sys.path.insert(0, 'after/root')
+          import tester
+          with tempfile.TemporaryDirectory() as directory:
+              type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+              o.start(tree_mode=False)
+              try:
+                  o.tests.TestObjectReadTracking.run()
+                  o.tests.TestTracker.run()
+                  o.tests.TestTrackerPublicApi.run()
+                  o.tests.TestTrackerTransparency.run()
+                  o.tests.TestTrackerWrites.run()
+                  o.tests.TestWriteTracking.run()
+                  o.tests.TestObjectChangeQueue.run()
+                  o.tests.TestResource.run()
+                  o.tests.TestTransport.run()
+              finally:
+                  o.services.ObjectChangeQueue._queue.flush()
+                  o.services.Memory.env.close()
+          PY
+      - name: Run complete native suite
+        run: ALMASI_PATH="$CI_ROOT/after" python -u after/root/test.py
+      - name: Verify migrated diagnostic entry points
+        env:
+          ALMASI_PATH: ${{ env.CI_ROOT }}/after
+        run: |
+          python after/root/tests/_test_performance_tracker.py --size 100 --rounds 1 --workload expanded
+          python after/root/tests/_test_performance_write_tracking.py --size 100 --rounds 1 --mode native
+          python after/root/tests/_test_performance_write_tracking.py --size 100 --rounds 1 --mode stub
+          python after/root/tests/_test_performance_write_tracking.py --size 100 --rounds 1 --mode tracked
+          python after/root/tests/_test_performance_sync.py --size 100 --rounds 1 --latency-samples 10
+          python after/root/tests/_test_performance_sync_overhead.py --size 100 --rounds 1
+          python after/root/tests/_test_performance_sync_overhead.py --size 20 --dispatch
+      - name: Clean isolated environment
+        if: always()
+        run: |
+          if [ -n "${CI_ROOT:-}" ]; then
+            rm -rf "$CI_ROOT"
+          fi
