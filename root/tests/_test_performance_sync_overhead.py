@@ -1,5 +1,5 @@
 # ==============================================================================
-# SYNC PRODUCER OVERHEAD DIAGNOSTIC
+# CHANGE PRODUCER OVERHEAD DIAGNOSTIC
 # ==============================================================================
 # PURPOSE:
 # Measure committed writes, publication, matching and dependency refresh.
@@ -19,96 +19,83 @@ import tempfile
 import threading
 import time
 
-from types import SimpleNamespace
+from functools import partial
+from types     import SimpleNamespace
 
-from almasi import o
+from almasi import a, o
 
 OWNER_ID = 1 << 60
 BLOCK_ID = OWNER_ID + 1
-DRAIN_ID = OWNER_ID + 2
 
 
-class TestPerformanceSyncOverhead(o.Tester):
+class TestPerformanceDeliveryOverhead(o.Tester):
 
 	# ======================================================================
 	# PRIVATE METHODS
 	# ======================================================================
 
-	# Wait for all previously queued publications to reach the worker.
-	# ----------------------------------------------------------------------
-	@classmethod
-	def _drain(cls, sync):
-		done     = threading.Event()
-		callback = sync.subscribe({DRAIN_ID}, lambda ids: done.set())
-
-		try:
-			sync.publish_change([DRAIN_ID])
-			assert done.wait(10), 'Changes worker did not drain'
-		finally:
-			cls._cancel(callback)
-
-	# Accept the master handle and the current cancellation callable in A/B runs.
+	# Hold the delivery worker while measuring producer-only overhead.
 	# ----------------------------------------------------------------------
 	@staticmethod
-	def _cancel(handle, resource=None):
-		if callable(handle):
-			handle()
-		elif resource is not None and not hasattr(handle, 'cancel'):
-			resource.unsubscribe(handle)
-		else:
-			handle.cancel()
+	def _block(entered, release, changes):
+		entered.set()
+		assert release.wait(20), 'Paused worker timeout'
+
+	# Bypass queue submission only in the stub measurement.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _ignore_submission(changes, local):
+		return None
 
 	# Each sample runs in a fresh process with an independent LMDB store.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def _measure(cls, mode, size):
-		with tempfile.TemporaryDirectory(prefix='o_sync_overhead_') as directory:
+		with tempfile.TemporaryDirectory(prefix='o_delivery_overhead_') as directory:
 			type(o).__app__ = SimpleNamespace(__lib_path__=directory)
 			o.start(multiprocess=False)
 
 			memory   = o.services.Memory
-			sync     = o.services.Changes
+			queue    = o.services.ObjectChangeQueue
 			release  = threading.Event()
 			entered  = threading.Event()
 			callback = None
 			result   = {}
 
 			try:
-				cls._drain(sync)
+				queue._queue.flush()
 
 				if mode == 'stub':
-					memory.sync = SimpleNamespace(publish_change=lambda ids, local=True: None)
+					memory.submit_changes = cls._ignore_submission
 
 				elif mode == 'paused':
 					# Suspend the worker inside a test subscriber, leaving
 					# the real producer queue available for write operations.
 					# ----------------------------------------------------------
-					def block(ids):
-						entered.set()
-						assert release.wait(20), 'Paused worker timeout'
-
-					callback = sync.subscribe({BLOCK_ID}, block)
-					sync.publish_change([BLOCK_ID])
+					callback = a.Resource({BLOCK_ID})
+					callback.subscribe(partial(cls._block, entered, release))
+					queue.submit([BLOCK_ID], local=True)
 					assert entered.wait(5), 'Worker did not pause'
 
 				elif mode == 'subscriber':
-					callback = sync.subscribe({OWNER_ID}, lambda ids: None)
+					callback = a.Resource({OWNER_ID})
+					callback.subscribe(cls._ignore)
 
 				# Separate LMDB commit for each mutation.
 				# --------------------------------------------------------------
 				started = time.perf_counter_ns()
 
 				for index in range(size):
-					memory.set('sync/perf/overhead', index, OWNER_ID)
+					memory.set('delivery/perf/overhead', index, OWNER_ID)
 
 				result['write_single'] = (time.perf_counter_ns() - started) / (1000 * size)
 
 				if mode not in ('stub', 'paused'):
-					cls._drain(sync)
+					queue._queue.flush()
 
-				# Isolate publish_change from any LMDB activity.
+				# Isolate queue submission from any LMDB activity.
 				# --------------------------------------------------------------
-				publish = memory.sync.publish_change
+				publish = memory.submit_changes
 				ids     = [OWNER_ID]
 				started = time.perf_counter_ns()
 
@@ -122,10 +109,10 @@ class TestPerformanceSyncOverhead(o.Tester):
 					release.set()
 
 				if callback is not None:
-					cls._cancel(callback)
+					callback.unsubscribe()
 
 				if mode != 'stub':
-					cls._drain(sync)
+					queue._queue.flush()
 
 				memory.env.close()
 
@@ -142,65 +129,66 @@ class TestPerformanceSyncOverhead(o.Tester):
 	@classmethod
 	def _measure_dispatch(
 		cls,
-		sync,
+		manager,
 		count,
 		iterations,
 		dense=False
 	):
-		handles = [
-			sync.subscribe({OWNER_ID if dense else OWNER_ID + index}, cls._ignore)
-			for index in range(count)
-		]
+		resources = [a.Resource({OWNER_ID if dense else OWNER_ID + index}) for index in range(count)]
+
+		for resource in resources:
+			resource.subscribe(cls._ignore)
 		changed = frozenset({OWNER_ID})
 
 		try:
 			for index in range(100):
-				sync._dispatch(changed)
+				manager.receive_updates(changed)
 
 			started = time.perf_counter_ns()
 
 			for index in range(iterations):
-				sync._dispatch(changed)
+				manager.receive_updates(changed)
 
 			result = (time.perf_counter_ns() - started) / (1000 * iterations)
 		finally:
-			for handle in handles:
-				cls._cancel(handle)
+			for resource in resources:
+				resource.unsubscribe()
 
 		return result
 
-	# Measure multiple listeners on a real computed resource and repeated reads.
+	# Measure independent observers and unchanged dependency refresh.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def _measure_computed(cls, sync, size):
-		item     = o.List([1])
-		resource = sync.resource()
-		handles  = [resource.subscribe(cls._ignore) for index in range(32)]
+	def _measure_resources(cls, manager, size):
+		item = o.List([1])
+
+		with a.services.Tracker.track_reads() as resource:
+			item[0]
+
+		resources = [resource] + [a.Resource(resource.observed_ids) for _ in range(31)]
+
+		for observed in resources:
+			observed.subscribe(cls._ignore)
 
 		try:
-			with o.services.Tracker.track_reads(resource) as observed:
-				observed.value = item[0]
-
-			cls._drain(sync)
+			o.services.ObjectChangeQueue._queue.flush()
 			changed = frozenset({item.id})
-
 			started = time.perf_counter_ns()
 
-			for index in range(size):
-				sync._dispatch(changed)
+			for _ in range(size):
+				manager.receive_updates(changed)
 
 			delivery = (time.perf_counter_ns() - started) / (1000 * size)
+			started  = time.perf_counter_ns()
 
-			started = time.perf_counter_ns()
-
-			for index in range(size):
-				with o.services.Tracker.track_reads(resource) as observed:
-					observed.value = item[0]
+			for _ in range(size):
+				with a.services.Tracker.track_reads(resource):
+					item[0]
 
 			refresh = (time.perf_counter_ns() - started) / (1000 * size)
 		finally:
-			for handle in handles:
-				cls._cancel(handle, resource)
+			for observed in resources:
+				observed.unsubscribe()
 
 		return delivery, refresh
 
@@ -212,19 +200,19 @@ class TestPerformanceSyncOverhead(o.Tester):
 	# ----------------------------------------------------------------------
 	@classmethod
 	def measure_dispatch(cls, size):
-		with tempfile.TemporaryDirectory(prefix='o_sync_dispatch_') as directory:
+		with tempfile.TemporaryDirectory(prefix='o_delivery_dispatch_') as directory:
 			type(o).__app__ = SimpleNamespace(__lib_path__=directory)
 			o.start(multiprocess=False)
 
-			sync   = o.services.Changes
+			manager = o.services.ObjectManager
 			result = {}
 
 			try:
-				result['small_sparse'] = cls._measure_dispatch(sync, 8, size)
-				result['large_sparse'] = cls._measure_dispatch(sync, 1000, size)
-				result['large_dense']  = cls._measure_dispatch(sync, 1000, min(size, 300), dense=True)
+				result['small_sparse'] = cls._measure_dispatch(manager, 8, size)
+				result['large_sparse'] = cls._measure_dispatch(manager, 1000, size)
+				result['large_dense']  = cls._measure_dispatch(manager, 1000, min(size, 300), dense=True)
 
-				result['shared_delivery'], result['unchanged_refresh'] = cls._measure_computed(sync, size)
+				result['independent_delivery_32'], result['unchanged_resource_refresh'] = cls._measure_resources(manager, size)
 			finally:
 				o.services.Memory.env.close()
 
@@ -252,9 +240,9 @@ if __name__ == '__main__':
 		parser.error('size and rounds must be positive')
 
 	if args.dispatch:
-		print(json.dumps(TestPerformanceSyncOverhead.measure_dispatch(args.size)))
+		print(json.dumps(TestPerformanceDeliveryOverhead.measure_dispatch(args.size)))
 	elif args._json:
-		print(json.dumps(TestPerformanceSyncOverhead.measure(args.mode, args.size)))
+		print(json.dumps(TestPerformanceDeliveryOverhead.measure(args.mode, args.size)))
 	else:
 		modes   = ('stub', 'paused', 'worker', 'subscriber') if args.mode == 'all' else (args.mode,)
 		runner  = os.path.abspath(__file__)
@@ -296,8 +284,8 @@ if __name__ == '__main__':
 			print(f'{mode:12} {columns[0]:>27} {columns[1]:>27}')
 
 		print()
-		print('stub: no Changes publication')
+		print('stub: no queue submission')
 		print('paused: real queue, worker blocked during timing')
-		print('worker: active Changes, no observers; local notifications are skipped')
-		print('subscriber: real Changes, one no-op subscriber')
+		print('worker: active queue, no observers')
+		print('subscriber: real queue, one no-op Resource')
 		print('Differences include thread scheduling/GIL, not just method execution.')

@@ -1,7 +1,7 @@
 # ==============================================================================
 # TRANSACTIONAL WRITE TRACKING PERFORMANCE
 # ==============================================================================
-# Measure writes with the native Sync service and a stub subscriber.
+# Measure writes with the native queue, producer stub and committed write tracking.
 # Each timing run starts with fresh storage; use median microseconds per operation.
 # ==============================================================================
 
@@ -14,10 +14,17 @@ import sys
 import tempfile
 import time
 
-from types import SimpleNamespace
+from contextlib import nullcontext
+from types      import SimpleNamespace
 
-from almasi import o
+from almasi import a, o
 class TestPerformanceWriteTracking(o.Tester):
+
+	# Ignore submissions only in the producer-stub measurement.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _ignore(changes, local):
+		return None
 
 	# ======================================================================
 	# PUBLIC METHODS
@@ -40,7 +47,7 @@ class TestPerformanceWriteTracking(o.Tester):
 
 		result['zone_set_single'] = (time.perf_counter_ns() - started) / (1000 * size)
 
-		# Many updates send immediate per-owner notifications, then one commit.
+		# Many updates report one committed owner batch.
 		# ----------------------------------------------------------------------
 		started = time.perf_counter_ns()
 
@@ -60,7 +67,7 @@ class TestPerformanceWriteTracking(o.Tester):
 
 		result['memory_set_single'] = (time.perf_counter_ns() - started) / (1000 * size)
 
-		# A cached zone read must not pay any Sync notification cost.
+		# A cached zone read must not pay any notification cost.
 		# ----------------------------------------------------------------------
 		started = time.perf_counter_ns()
 
@@ -88,7 +95,7 @@ if __name__ == '__main__':
 	parser = argparse.ArgumentParser()
 	parser.add_argument('--size', type=int, default=2000)
 	parser.add_argument('--rounds', type=int, default=5)
-	parser.add_argument('--sync', choices=['native', 'stub'], default='native')
+	parser.add_argument('--mode', choices=['native', 'stub', 'tracked'], default='native')
 	parser.add_argument('--_json', action='store_true', help=argparse.SUPPRESS)
 	args = parser.parse_args()
 
@@ -100,13 +107,15 @@ if __name__ == '__main__':
 			type(o).__app__ = SimpleNamespace(__lib_path__=directory)
 			o.start()
 
-			if args.sync == 'stub':
-				o.services.Memory.sync = SimpleNamespace(
-					publish_change = lambda ids, local=True: None,
-				)
+			if args.mode == 'stub':
+				o.services.Memory.submit_changes = TestPerformanceWriteTracking._ignore
 
 			try:
-				results = TestPerformanceWriteTracking.measure(args.size)
+				with a.services.Tracker.track_writes() if args.mode == 'tracked' else nullcontext() as resource:
+					results = TestPerformanceWriteTracking.measure(args.size)
+
+				if args.mode == 'tracked':
+					assert o.services.Id.hash('o.T.WriteBench._2') in resource.observed_ids
 				print(json.dumps(results))
 			finally:
 				o.services.Memory.env.close()
@@ -114,11 +123,11 @@ if __name__ == '__main__':
 		measurements = {}
 		runner       = os.path.abspath(__file__)
 
-		print(f'{args.rounds} rounds × {args.size} operations; Sync: {args.sync}.', flush=True)
+		print(f'{args.rounds} rounds × {args.size} operations; Mode: {args.mode}.', flush=True)
 
 		for index in range(args.rounds):
 			completed = subprocess.run(
-				[sys.executable, runner, '--size', str(args.size), '--sync', args.sync, '--_json'],
+				[sys.executable, runner, '--size', str(args.size), '--mode', args.mode, '--_json'],
 				capture_output = True,
 				text           = True,
 			)
@@ -126,7 +135,7 @@ if __name__ == '__main__':
 			if completed.returncode:
 				raise RuntimeError(completed.stdout + completed.stderr)
 
-			for operation, microseconds in json.loads(completed.stdout).items():
+			for operation, microseconds in json.loads(completed.stdout.strip().splitlines()[-1]).items():
 				measurements.setdefault(operation, []).append(microseconds)
 
 		print('Microseconds per operation: median [min..max]. Lower is faster.')

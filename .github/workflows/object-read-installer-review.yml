@@ -15,7 +15,7 @@ jobs:
           path: after
       - uses: actions/checkout@v4
         with:
-          ref: 55343f30c7ed95bd610c8e80f0ccae60fec057be
+          ref: 4e716f3867fde6b55738a1c8009e38d8a30e9d02
           path: before
       - uses: actions/checkout@v4
         with:
@@ -138,6 +138,17 @@ jobs:
           PY
       - name: Run complete native suite
         run: ALMASI_PATH="$CI_ROOT/after" python -u after/root/test.py
+      - name: Verify migrated diagnostic entry points
+        env:
+          ALMASI_PATH: ${{ env.CI_ROOT }}/after
+        run: |
+          python after/root/tests/_test_performance_tracker.py --size 100 --rounds 1 --workload expanded
+          python after/root/tests/_test_performance_write_tracking.py --size 100 --rounds 1 --mode native
+          python after/root/tests/_test_performance_write_tracking.py --size 100 --rounds 1 --mode stub
+          python after/root/tests/_test_performance_write_tracking.py --size 100 --rounds 1 --mode tracked
+          python after/root/tests/_test_performance_sync.py --size 100 --rounds 1 --latency-samples 10
+          python after/root/tests/_test_performance_sync_overhead.py --size 100 --rounds 1
+          python after/root/tests/_test_performance_sync_overhead.py --size 20 --dispatch
       - name: Clean isolated environment
         if: always()
         run: |

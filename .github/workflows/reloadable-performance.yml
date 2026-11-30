@@ -1,12 +1,11 @@
 name: O performance
 
 on:
-  pull_request:
-    branches: [master, split-inner-outer-changes]
   workflow_dispatch:
 
 jobs:
   compare:
+    name: 'almasi.o: Standard master comparison'
     runs-on: self-hosted
     steps:
       - name: Checkout PR
@@ -24,14 +23,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi
-          ref: master
-          path: almasi
+          ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
+          path: loader
 
       - name: Checkout candidate Core
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: c1533070c31be3708f611d37ac53027b4bdc2c82
+          ref: 5f4e37db7e7596cd888d7493a7a13edfe115b961
           path: core
 
       - name: Checkout baseline Core
@@ -53,7 +52,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install -e ./almasi -r ./core/requirements.txt -r ./after/requirements.txt
+          python -m pip install ./loader -r ./core/requirements.txt -r ./after/requirements.txt
           mkdir -p "$CI_ROOT/before" "$CI_ROOT/after"
           ln -s "$GITHUB_WORKSPACE/before" "$CI_ROOT/before/almasi.o"
           ln -s "$GITHUB_WORKSPACE/after" "$CI_ROOT/after/almasi.o"
@@ -73,8 +72,8 @@ jobs:
           workspace = os.environ['GITHUB_WORKSPACE']
           temporary = os.environ['CI_ROOT']
           revisions = {
-              'before': 'almasi',
-              'after':  'almasi',
+              'before': 'loader',
+              'after':  'loader',
           }
           samples = {revision: [] for revision in revisions}
 
