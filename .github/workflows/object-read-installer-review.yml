@@ -137,7 +137,7 @@ jobs:
                   o.services.Memory.env.close()
           PY
       - name: Run complete native suite
-        run: ALMASI_PATH="$CI_ROOT/after" python after/root/test.py
+        run: ALMASI_PATH="$CI_ROOT/after" python -u after/root/test.py
       - name: Clean isolated environment
         if: always()
         run: |
