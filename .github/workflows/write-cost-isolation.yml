@@ -1,0 +1,175 @@
+name: O write cost isolation
+
+on:
+  push:
+    branches: [experiment/write-cost]
+  workflow_dispatch:
+
+jobs:
+  compare:
+    name: 'almasi.o: Isolate List.set notification and worker cost'
+    runs-on: self-hosted
+    steps:
+      - name: Checkout PR
+        uses: actions/checkout@v4
+        with:
+          ref: b16c1e5849d9388233c27f53b9ae39c04030854e
+          path: after
+
+      - name: Checkout baseline
+        uses: actions/checkout@v4
+        with:
+          ref: 98e5b3176bb59476f22d6d5d8168828f1fc0afc7
+          path: before
+
+      - name: Checkout Almasi
+        uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi
+          ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
+          path: loader
+
+      - name: Checkout candidate Core
+        uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.a
+          ref: 5f4e37db7e7596cd888d7493a7a13edfe115b961
+          path: core
+
+      - name: Checkout baseline Core
+        uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.a
+          ref: abc9371ee59c2cd14d24646a0142a39166c6eb9c
+          path: baseline_core
+
+      - name: Prepare isolated local Python
+        run: |
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          python_bin="$(command -v python3.11)"
+          ci_root="$(mktemp -d "$RUNNER_TEMP/almasi-ci.XXXXXX")"
+          echo "CI_ROOT=$ci_root" >> "$GITHUB_ENV"
+          "$python_bin" -m venv "$ci_root/venv"
+          echo "$ci_root/venv/bin" >> "$GITHUB_PATH"
+          "$ci_root/venv/bin/python" --version
+
+      - name: Install dependencies
+        run: |
+          python -m pip install ./loader -r ./core/requirements.txt -r ./after/requirements.txt
+          mkdir -p "$CI_ROOT/before" "$CI_ROOT/after"
+          ln -s "$GITHUB_WORKSPACE/before" "$CI_ROOT/before/almasi.o"
+          ln -s "$GITHUB_WORKSPACE/after" "$CI_ROOT/after/almasi.o"
+          mkdir -p "$CI_ROOT/before/almasi.a" "$CI_ROOT/after/almasi.a"
+          cp -a baseline_core/a.py baseline_core/lib baseline_core/root baseline_core/plugins baseline_core/requirements.txt "$CI_ROOT/before/almasi.a/"
+          cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/after/almasi.a/"
+
+      - name: Isolate notification and worker cost using the identical List.set workload
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import statistics
+          import subprocess
+          import sys
+
+          probe = '''
+          import cProfile
+          import json
+          import pstats
+          import runpy
+          import sys
+          import tempfile
+          import time
+          from threading import Event
+          from types import SimpleNamespace
+          from functools import partial
+          from unittest.mock import patch
+          from contextlib import nullcontext
+
+          from almasi import o
+
+          def ignore(changes, local):
+              return None
+
+          def hold(entered, release, changes, group):
+              entered.set()
+              assert release.wait(60), 'Paused worker timed out'
+
+          revision, runner, mode = sys.argv[1:]
+          benchmark = runpy.run_path(runner)['TestPerformance']
+          with tempfile.TemporaryDirectory() as directory:
+              type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+              o.start(tree_mode=False, multiprocess=False)
+              memory = o.services.Memory
+              if revision == 'after':
+                  queue = o.services.ObjectChangeQueue._queue
+                  queue.flush()
+                  target, name = memory, 'submit_changes'
+              else:
+                  queue = None
+                  target, name = memory.sync, 'publish_change'
+
+              # No IPC, subscriber, or read/write tracking in the timed workload.
+              # Stub only the post-commit submission; LMDB commits remain real.
+              entered, release = Event(), Event()
+              original = None
+              try:
+                  if mode == 'paused':
+                      original = queue._on_change
+                      queue._on_change = partial(hold, entered, release)
+                      queue.submit([1], group=True)
+                      assert entered.wait(5), 'Worker did not enter barrier'
+
+                  with patch.object(target, name, ignore) if mode in ('stub', 'profile_stub') else nullcontext():
+                      if mode == 'profile_stub':
+                          profiler = cProfile.Profile()
+                          profiler.enable()
+                          elapsed = benchmark.trigger_list_setitem(1000)
+                          profiler.disable()
+                          pstats.Stats(profiler).strip_dirs().sort_stats('cumulative').print_stats(35)
+                      else:
+                          elapsed = benchmark.trigger_list_setitem(1000)
+
+                  print(json.dumps({'list_setitem': elapsed * 1000}), flush=True)
+              finally:
+                  if original is not None:
+                      queue._on_change = original
+                      release.set()
+                  if queue is not None:
+                      queue.flush()
+                  memory.env.close()
+          '''
+          cases = [('before', 'native'), ('after', 'native'), ('before', 'stub'), ('after', 'stub'), ('after', 'paused')]
+          samples = {case: [] for case in cases}
+
+          for round_index in range(5):
+              order = cases if round_index % 2 == 0 else list(reversed(cases))
+              for revision, mode in order:
+                  runner = os.path.join(os.environ['GITHUB_WORKSPACE'], revision, 'root/tests/_test_performance.py')
+                  env = {**os.environ, 'ALMASI_PATH': os.path.join(os.environ['CI_ROOT'], revision), 'PYTHONHASHSEED': str(round_index)}
+                  result = subprocess.run([sys.executable, '-c', probe, revision, runner, mode], env=env, capture_output=True, text=True)
+                  if result.returncode:
+                      raise RuntimeError(result.stdout + result.stderr)
+                  value = json.loads(result.stdout.strip().splitlines()[-1])['list_setitem']
+                  samples[revision, mode].append(value)
+                  print(round_index, revision, mode, value, flush=True)
+
+          print('List.set microseconds per operation (median, min, max)')
+          for (revision, mode), values in samples.items():
+              print(f'| {revision} | {mode} | {statistics.median(values):.6f} | {min(values):.6f} | {max(values):.6f} |')
+          print('Separate cProfile runs with submission stub; diagnostic only, excluded from medians.')
+          for revision in ('before', 'after'):
+              runner = os.path.join(os.environ['GITHUB_WORKSPACE'], revision, 'root/tests/_test_performance.py')
+              env = {**os.environ, 'ALMASI_PATH': os.path.join(os.environ['CI_ROOT'], revision), 'PYTHONHASHSEED': '0'}
+              result = subprocess.run([sys.executable, '-c', probe, revision, runner, 'profile_stub'], env=env, capture_output=True, text=True)
+              if result.returncode:
+                  raise RuntimeError(result.stdout + result.stderr)
+              print(revision, result.stdout, flush=True)
+          PY
+
+      - name: Clean isolated local environment
+        if: always()
+        run: |
+          if [ -n "${CI_ROOT:-}" ]; then
+            rm -rf "$CI_ROOT"
+          fi
