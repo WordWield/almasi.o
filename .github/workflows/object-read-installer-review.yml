@@ -4,7 +4,7 @@ on:
 
 jobs:
   compare:
-    name: 'almasi.o: Installer fail-fast benchmark'
+    name: 'almasi.o: Resource tracking migration'
     runs-on: self-hosted
     timeout-minutes: 15
     steps:
@@ -13,12 +13,12 @@ jobs:
           path: after
       - uses: actions/checkout@v4
         with:
-          ref: c15e9b905d1efa63d5deccf3099acc00498930f5
+          ref: 6effb43120b296e5b3caca18cafd561c3ed2f2f1
           path: before
       - uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: a59ef5305128c49d1a00a1f66bfd4bf6e622139e
+          ref: 5f1d5a84d91a8f2e13dfb6b11ee5d9a4eecc25f5
           path: core
       - uses: actions/checkout@v4
         with:
@@ -119,7 +119,14 @@ jobs:
               type(o).__app__ = SimpleNamespace(__lib_path__=directory)
               o.start(tree_mode=False)
               try:
+                  import sys
+                  sys.path.insert(0, 'after/root')
+                  import tester
                   assert o.tests.TestObjectReadTracking.run() == 2
+                  o.tests.TestTracker.run()
+                  o.tests.TestTrackerPublicApi.run()
+                  o.tests.TestTrackerTransparency.run()
+                  o.tests.TestTrackerWrites.run()
               finally:
                   o.services.Memory.env.close()
           PY

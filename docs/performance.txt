@@ -1,49 +1,48 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
-Inherit fatal installation and removal policy from Core Installer
-Measured O baseline: c15e9b905d1efa63d5deccf3099acc00498930f5
-Measured candidate runtime: 33ac80a52d49ee0c465d39458ce91ccf5203bbcf
-Core dependency (both): a59ef5305128c49d1a00a1f66bfd4bf6e622139e
+Migrate O tracking tests to the shared Core Resource contract
+Measured O baseline: 6effb43120b296e5b3caca18cafd561c3ed2f2f1
+Measured candidate: e51cee2209ea045ef53f068aabd9e26e7eeb8578
+Core dependency (both): 5f1d5a84d91a8f2e13dfb6b11ee5d9a4eecc25f5
 Almasi Loader revision: 42f45c8912ea48e07797378a94b159ad78a4bb11
 Measured: 2026-11-30 UTC
-Run: https://github.com/WordWield/almasi.o/actions/runs/46461404702/job/141998329407
-Python 3.11.14; macOS-14.5-arm64-arm-64bit
+Run: https://github.com/WordWield/almasi.o/actions/runs/46468992981/job/142025396752
+Python 3.11.14; macOS arm64
 Expanded graph workload; 5 alternating rounds; 1000 iterations;
 isolated LMDB per process; identical Core and loader.
 
 Native operation (us)           Baseline     Candidate       Delta
-list_getitem                    1.002583      1.063584      +6.08%
-list_setitem                   72.269500     72.771167      +0.69%
-dict_getitem                    1.851834      1.875291      +1.27%
-dict_setitem                   76.417334     79.360792      +3.85%
-object_attr_get                 0.040500      0.039417      -2.67%
-object_attr_set               162.370708    163.253875      +0.54%
-object_create                 188.645209    189.016500      +0.20%
-define                        161.549958    161.522084      -0.02%
+list_getitem                     1.101750      1.135708      +3.08%
+list_setitem                    79.497666     79.936792      +0.55%
+dict_getitem                     1.984834      1.994583      +0.49%
+dict_setitem                    83.296625     83.196792      -0.12%
+object_attr_get                  0.042792      0.040417      -5.55%
+object_attr_set                167.199333    173.399042      +3.71%
+object_create                  189.688166    197.714958      +4.23%
+define                         165.859292    168.331542      +1.49%
 
 Read-tracked operation (us)     Baseline     Candidate       Delta
-list_getitem                    3.618542      3.634250      +0.43%
-list_setitem                  114.415125    113.989667      -0.37%
-dict_getitem                    5.338792      5.446125      +2.01%
-dict_setitem                  120.910750    121.027375      +0.10%
-object_attr_get                 1.455916      1.474542      +1.28%
-object_attr_set               236.096209    230.999875      -2.16%
-object_create                 258.428292    257.609667      -0.32%
-define                        223.592791    224.484333      +0.40%
-installer_start              8614.124963   9099.666029      +5.64%
-installer_end                 413.583126    418.917043      +1.29%
+list_getitem                     2.023834      1.962291      -3.04%
+list_setitem                    83.107458     82.970084      -0.17%
+dict_getitem                     2.836583      2.875625      +1.38%
+dict_setitem                    83.981708     85.720792      +2.07%
+object_attr_get                  1.529792      1.472333      -3.76%
+object_attr_set                166.855458    171.982417      +3.07%
+object_create                  190.880917    197.098834      +3.26%
+define                         181.766792    183.916917      +1.18%
+installer_start              10605.457937  10377.041996      -2.15%
+installer_end                  531.000085    507.042045      -4.51%
 
-All eight standard benchmark operations measured in both modes.
-Installer start/end medians use 15 repetitions per tracked run.
-Native operations range from -2.67% to +6.08%; tracked operations
-from -2.16% to +2.01%. Installer start +5.64% (485.541 us),
-end +1.29%. No claim of zero regression; run-to-run variability
-has not been separated from wrapper overhead.
-Both native TestObjectReadTracking tests passed.
-The measured installer blob is preserved unchanged in this commit.
-The CI dependency is updated to the measured Core revision.
-The experimental installer workflow remains manual-only; routine
-O tests and full resource migration still require verification.
+Native operations range from -5.55% to +4.23%; tracked operations
+from -3.76% to +3.26%. Installer start -2.15%, end -4.51%.
+Both O runtime trees are identical in this comparison; the variation
+is not evidence of a runtime speedup or regression.
+All 41 native tracking tests passed, including mixed file/O reads,
+commit/abort semantics, thread/task isolation and descriptor restoration.
+The candidate is squashed with its fresh results and master ancestry.
+The ordinary test workflow still requires migration of legacy resource
+and transport tests. This is not a complete migration benchmark
+against pre-Resources master.
 
 HISTORICAL NOTES (before per-commit policy)
 ----------------------------------------------------------------------
