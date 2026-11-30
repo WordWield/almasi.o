@@ -1,15 +1,53 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
-Migrate Resource diagnostic entry points and architecture documentation
-Measured O baseline: 4e716f3867fde6b55738a1c8009e38d8a30e9d02
-Measured candidate: 8e84aedad23dcc1bee7adc7d7395fda83caa5354
-Core dependency (both): 5f4e37db7e7596cd888d7493a7a13edfe115b961
-Almasi Loader revision: 42f45c8912ea48e07797378a94b159ad78a4bb11
+Final pre-Resources master comparison
+Measured O baseline: 98e5b3176bb59476f22d6d5d8168828f1fc0afc7
+Measured O candidate: 95d477bdd1eee2d4a02b6f9f93decb27eee0b9f7
+Measured PR merge: 6d01c64e36bc9e08264fe9e780b8ebfd7c2b4d64 (identical tree)
+Baseline Core: abc9371ee59c2cd14d24646a0142a39166c6eb9c
+Candidate Core: 5f4e37db7e7596cd888d7493a7a13edfe115b961
+Almasi Loader (both): 42f45c8912ea48e07797378a94b159ad78a4bb11
 Measured: 2026-11-30 UTC
-Run: https://github.com/WordWield/almasi.o/actions/runs/46482379409/job/142072846598
-Python 3.11.14; macOS 14.5 arm64
+Run: https://github.com/WordWield/almasi.o/actions/runs/46483053499/job/142075226176
+Python 3.11.14; self-hosted macOS ARM64 runner
 Expanded graph workload; 5 alternating rounds; 1000 iterations;
-isolated LMDB per process; identical Core and loader.
+isolated LMDB per process, pinned compatible Core for each revision.
+Medians calculated from the ten raw sample dictionaries in the run log.
+
+Native operation (us)           Master       Candidate       Delta
+list_getitem                     0.487042      0.506500      +4.00%
+list_setitem                    52.633791     69.697416     +32.42%
+dict_getitem                     0.879334      0.895875      +1.88%
+dict_setitem                    55.154792     76.486250     +38.68%
+object_attr_get                  0.036875      0.042167     +14.35%
+object_attr_set                118.475500    152.874417     +29.03%
+object_create                  132.490292    171.527875     +29.46%
+define                         124.380708    154.988541     +24.61%
+
+All eight operation medians increased. The major regressions are
+dict_setitem, list_setitem, object_create, object_attr_set and define.
+Object attribute read remains below 0.05 us in absolute terms.
+The comparison measures combined O and Core migration overhead,
+not the isolated cost of a specific service. Causal profiling and
+performance recovery belong to the separate optimization cycle.
+No claim of performance parity. Owner acceptance of the regression
+before merge is pending.
+
+Final correctness run:
+https://github.com/WordWield/almasi.o/actions/runs/46483053714
+Python 3.11.14 and 3.13.10: each passed 55 classes / 535 methods.
+The disabled PR #18 garbage test and TODO remain unchanged.
+All four migrated diagnostics passed their earlier smoke checks.
+
+Additional read-tracking diagnostic (earlier candidate; NOT master comparison)
+----------------------------------------------------------------------
+Run: https://github.com/WordWield/almasi.o/actions/runs/46482379409/job/142072846598
+Baseline O: 4e716f3867fde6b55738a1c8009e38d8a30e9d02
+Candidate O: 8e84aedad23dcc1bee7adc7d7395fda83caa5354
+Identical O production code and candidate Core on both sides.
+Python 3.11.14; macOS 14.5 arm64; 5 alternating rounds, 1000 iterations.
+These supplementary measurements are retained for tracking diagnostics;
+they are not fresh migration deltas or a substitute for the run above.
 
 Native operation (us)           Baseline     Candidate       Delta
 list_getitem                     1.047125      1.003750      -4.14%
@@ -32,25 +70,6 @@ object_create                  179.049250    197.194334     +10.13%
 define                         175.110500    185.545667      +5.96%
 installer_start               9012.707975   9517.291095      +5.60%
 installer_end                  418.292126    453.707995      +8.47%
-
-Native operation deltas: -11.64% to +3.22%; tracked: -4.65% to +10.13%.
-Installer start +5.60%, end +8.47%. No O production source differs
-between these revisions; variations do not establish runtime regressions.
-All 90 focused methods and complete native suite (55 classes, 535 methods)
-passed. All four migrated diagnostic scripts passed their smoke runs
-(100 operations, one round; dispatch 20 iterations). Smoke timings
-are not full specialized benchmark measurements.
-The previous standard comparison against pre-Resources master used a
-different candidate Core (c1533070) and an unpinned Loader, and showed
-write increases of 32-44%. It is not a measurement of the final dependency
-combination. A corrected standard master comparison is required before
-assessing migration overhead. Performance optimization is a separate
-subsequent cycle, not part of this correctness-only candidate.
-The disabled PR #18 garbage test and TODO remain unchanged.
-The ordinary test workflow now installs the exact Loader as in the
-successful experimental run, rather than using an editable install.
-Final ordinary Python 3.11/3.13 tests and corrected master comparison
-remain pending.
 
 HISTORICAL NOTES (before per-commit policy)
 ----------------------------------------------------------------------
