@@ -1,43 +1,49 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
-ChangeQueue extraction from Changes
-Measured O baseline: 8aa5f2f533062d9da0d74ea0baa45d428d22e473
-Measured final runtime changes.py blob: 804597a37b2f18bdcf2e6c69f2975efa7dbdb3db
-Core dependency: abc9371ee59c2cd14d24646a0142a39166c6eb9c
+Extract ObjectReadTracking from ObjectManager
+Measured O baseline: 1eeff34e37c61a9a6dd137cedbd5e92f0bf10769
+Measured candidate runtime: 221dfaaa8a026bf1eeaba75974c98f76f763af4f
+Core dependency (both): c1533070c31be3708f611d37ac53027b4bdc2c82
 Almasi Loader revision: 42f45c8912ea48e07797378a94b159ad78a4bb11
-Measured: 2026-11-29 UTC
+Measured: 2026-11-30 UTC
+Run: https://github.com/WordWield/almasi.o/actions/runs/46416055819/job/141838911105
 Python 3.11.14; macOS-14.5-arm64-arm-64bit
 Expanded graph workload; 5 alternating rounds; 1000 iterations;
-isolated LMDB per process; identical pinned Core for baseline and candidate.
-Queue diagnostics: 5 alternating rounds, 3000 iterations per mode.
-Local run logs: /private/tmp/almasi-o-queue-benchmark.log and .json.
-Final commit adds this record without changing the measured runtime code.
+isolated LMDB per process; identical Core and loader.
+Baseline startup uses the same isolated File.load to File.read migration.
+Final commit adds documentation without changing measured runtime code.
 
-Operation                         Baseline    Candidate      Delta
-list_getitem                       0.481167     0.487292     +1.27%
-list_setitem                      52.730084    52.385000     -0.65%
-dict_getitem                       0.878583     0.883209     +0.53%
-dict_setitem                      55.235417    55.564375     +0.60%
-object_attr_get                    0.036708     0.036375     -0.91%
-object_attr_set                  117.532208   117.288500     -0.21%
-object_create                    134.802292   134.762625     -0.03%
-define                           122.826917   122.110708     -0.58%
-worker/write_single                5.341486     5.307528     -0.64%
-worker/publish_only                0.177944     0.170181     -4.36%
-subscriber/write_single            6.493458     6.971222     +7.36%
-subscriber/publish_only            0.337792     0.451583    +33.69%
-paused/write_single                5.499389     5.700153     +3.65%
-paused/publish_only                0.228458     0.340111    +48.87%
+Native operation (us)           Baseline     Candidate       Delta
+list_getitem                    1.006416      1.015041      +0.86%
+list_setitem                   71.880500     71.555125      -0.45%
+dict_getitem                    1.892625      1.868500      -1.27%
+dict_setitem                   75.509625     74.013875      -1.98%
+object_attr_get                 0.038917      0.041334      +6.21%
+object_attr_set               157.471625    151.516625      -3.78%
+object_create                 174.363542    169.758375      -2.64%
+define                        155.888458    155.115792      -0.50%
 
-Timings are median microseconds per operation. Standard workload deltas
-range from -0.91% to +1.27%. Fine-grained subscribed/paused publication adds
-about 0.11 us (+33.7%/+48.9%) from the reusable queue call and validation.
-Subscribed write_single is +7.36%; this is a measured regression, not a
-claim of zero overhead. The no-copy producer path, index, ordering, full
-invalidation and 100 us accumulation window are preserved.
-331 native O test methods and 14 native ChangeQueue methods passed.
-The inherited full suite hit an unrelated Core watchfiles delivery timeout;
-the O-only native layer, including real LMDB and IPC, passed.
+Read-tracked operation (us)     Baseline     Candidate       Delta
+list_getitem                    3.657125      3.858833      +5.52%
+list_setitem                  113.082250    116.000042      +2.58%
+dict_getitem                    5.336416      5.469667      +2.50%
+dict_setitem                  119.176584    120.176833      +0.84%
+object_attr_get                 1.469208      1.446125      -1.57%
+object_attr_set               227.568875    225.966333      -0.70%
+object_create                 259.041958    260.120209      +0.42%
+define                        237.301875    232.044125      -2.22%
+installer_start             18521.167105  19047.125010      +2.84%
+installer_end                 419.417163    411.584042      -1.87%
+
+All eight standard benchmark operations are included in each mode.
+Installer start/end are medians of 15 repetitions after each tracked run.
+Native changes range from -3.78% to +6.21% (attribute read +2.4 ns).
+Tracked operations range from -2.22% to +5.52%.
+Installation is +2.84%; removal is -1.87%. No zero-overhead claim.
+Both native TestObjectReadTracking integration tests passed.
+The algorithm still scans the cache and obtains fields via Accessor.items().
+Write tracking remains in ObjectManager. The legacy full O suite is not
+established as passing against this experimental Core revision.
 
 HISTORICAL NOTES (before per-commit policy)
 ----------------------------------------------------------------------

@@ -1,5 +1,23 @@
 # Architecture: Tracker — persistent read dependencies
 
+> **Current resource-review implementation (O PR #26 / A PR #42):** The common
+> `a.services.Tracker.track_reads(resource=None)` context manager yields a
+> Resource and publishes a set of observed IDs on successful exit.
+> `track_writes(resource=None)` captures committed local writes. The older
+> caller-owned list examples and Changes references below describe the previous
+> implementation, not the current API. The authoritative current contract is
+> [Core resource design](https://github.com/WordWield/almasi.a/blob/future-resources/docs/future.resources.md).
+>
+> O's `ObjectManager` delegates read interception to
+> `o.installers.ObjectReadTracking`, a subclass of `o.base.Installer`.
+> Its only public methods are `install(record)` and `uninstall()`, both
+> class methods returning None. The callable receives source IDs; matching
+> installs/uninstalls retain interception across overlapping scopes and restore
+> original attributes on the last exit. The retained callback handles in-flight
+> reads. Callers use Tracker rather than installing instrumentation directly.
+> Write interception remains in ObjectManager. The field discovery algorithm
+> is unchanged by this extraction.
+
 **Status:** Implemented read dependency tracking. The separate Changes service owns write-owner notification delivery; browser transport belongs to consumers.
 **Sources:** `root/services/tracker.py`, `root/services/memory.py`, `root/services/changes.py`, `root/t.py`, `root/t_meta.py`, and the O persistence services.
 **Tests:** `root/tests/test_tracker.py`, `root/tests/test_tracker_public_api.py`, `root/tests/test_tracker_transparency.py`, `root/tests/test_write_tracking.py`.
