@@ -1,49 +1,54 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
-Extract ObjectReadTracking from ObjectManager
-Measured O baseline: 1eeff34e37c61a9a6dd137cedbd5e92f0bf10769
-Measured candidate runtime: 221dfaaa8a026bf1eeaba75974c98f76f763af4f
+Remove Accessor allocation from ObjectReadTracking field discovery
+Measured O baseline: 4339803c331cf3e390bac1bbd901be59dab3ed7e
+Measured candidate runtime: 8733da2bac2b01ed0ee5b99ab8391868745247f5
 Core dependency (both): c1533070c31be3708f611d37ac53027b4bdc2c82
 Almasi Loader revision: 42f45c8912ea48e07797378a94b159ad78a4bb11
 Measured: 2026-11-30 UTC
-Run: https://github.com/WordWield/almasi.o/actions/runs/46416055819/job/141838911105
+Run: https://github.com/WordWield/almasi.o/actions/runs/46416786884/job/141841412775
 Python 3.11.14; macOS-14.5-arm64-arm-64bit
 Expanded graph workload; 5 alternating rounds; 1000 iterations;
 isolated LMDB per process; identical Core and loader.
-Baseline startup uses the same isolated File.load to File.read migration.
-Final commit adds documentation without changing measured runtime code.
+Final commit retains the measured installer and removes temporary CI edits.
 
 Native operation (us)           Baseline     Candidate       Delta
-list_getitem                    1.006416      1.015041      +0.86%
-list_setitem                   71.880500     71.555125      -0.45%
-dict_getitem                    1.892625      1.868500      -1.27%
-dict_setitem                   75.509625     74.013875      -1.98%
-object_attr_get                 0.038917      0.041334      +6.21%
-object_attr_set               157.471625    151.516625      -3.78%
-object_create                 174.363542    169.758375      -2.64%
-define                        155.888458    155.115792      -0.50%
+list_getitem                    1.000792      1.004042      +0.32%
+list_setitem                   70.940084     71.150708      +0.30%
+dict_getitem                    1.862583      1.906250      +2.34%
+dict_setitem                   73.974833     73.761250      -0.29%
+object_attr_get                 0.040125      0.043084      +7.37%
+object_attr_set               151.348458    149.619959      -1.14%
+object_create                 170.397500    169.691083      -0.41%
+define                        155.386041    154.222917      -0.75%
 
 Read-tracked operation (us)     Baseline     Candidate       Delta
-list_getitem                    3.657125      3.858833      +5.52%
-list_setitem                  113.082250    116.000042      +2.58%
-dict_getitem                    5.336416      5.469667      +2.50%
-dict_setitem                  119.176584    120.176833      +0.84%
-object_attr_get                 1.469208      1.446125      -1.57%
-object_attr_set               227.568875    225.966333      -0.70%
-object_create                 259.041958    260.120209      +0.42%
-define                        237.301875    232.044125      -2.22%
-installer_start             18521.167105  19047.125010      +2.84%
-installer_end                 419.417163    411.584042      -1.87%
+list_getitem                    3.506709      3.586583      +2.28%
+list_setitem                  112.793917    113.051792      +0.23%
+dict_getitem                    5.333875      5.252541      -1.52%
+dict_setitem                  119.890208    119.017125      -0.73%
+object_attr_get                 1.450500      1.463500      +0.90%
+object_attr_set               227.471791    226.573625      -0.39%
+object_create                 258.896250    253.604125      -2.04%
+define                        230.926792    229.265667      -0.72%
+installer_start             20273.291972   8802.625118     -56.58%
+installer_end                 416.416908    409.417087      -1.68%
+empty_scope                 20445.541944   8915.540995     -56.39%
 
-All eight standard benchmark operations are included in each mode.
-Installer start/end are medians of 15 repetitions after each tracked run.
-Native changes range from -3.78% to +6.21% (attribute read +2.4 ns).
-Tracked operations range from -2.22% to +5.52%.
-Installation is +2.84%; removal is -1.87%. No zero-overhead claim.
-Both native TestObjectReadTracking integration tests passed.
-The algorithm still scans the cache and obtains fields via Accessor.items().
-Write tracking remains in ObjectManager. The legacy full O suite is not
-established as passing against this experimental Core revision.
+All eight standard benchmark operations included in each mode.
+Installer and empty-scope medians use 15 repetitions per tracked run.
+Installation improved 56.58%; empty-scope cost improved 56.39%.
+Native attribute read increased 2.959 ns (+7.37%); native dict lookup
+increased 2.34%. Tracked operations range from -2.04% to +2.28%.
+No claim of zero regression or full-suite verification.
+Both native TestObjectReadTracking tests passed. Additional comparison
+verified exact ordered descriptor coverage and restoration of 2012 fields,
+including root, inherited, dynamically added and deleted fields.
+The installer uses the same Accessor zone and field-key prefix as before,
+deduplicates names in their original order, and no longer allocates Accessors.
+The dependency on persisted field-key format remains; no new state or API.
+Only the installer runtime file changes; benchmark evidence is retained
+in this record and the candidate run above.
 
 HISTORICAL NOTES (before per-commit policy)
 ----------------------------------------------------------------------

@@ -88,13 +88,6 @@ class ObjectReadTracking(o.base.Installer):
 
 			installer._install_interceptor(cls, name, DynamicClassAttribute(get, set, delete))
 
-	# Instrument the persisted fields declared by one ontology class.
-	# ----------------------------------------------------------------------
-	@classmethod
-	def _install_fields(installer, cls):
-		for name, _ in cls._.items():
-			installer._install_property(cls, name, True)
-
 	# Include fields published after read tracking has already begun.
 	# ----------------------------------------------------------------------
 	@classmethod
@@ -219,10 +212,15 @@ class ObjectReadTracking(o.base.Installer):
 	def _install_reads(installer):
 		installer._install_field_publication()
 
+		root = o.T
+
 		for entity_id, entity in tuple(o.services.Cache.entities.items()):
 			if isinstance(entity_id, int) and isinstance(entity, type):
-				if issubclass(entity, o.T):
-					installer._install_fields(entity)
+				if issubclass(entity, root):
+					names = dict.fromkeys(key[2:].split('.')[0] for key in entity._.zone.keys('_.'))
+
+					for name in names:
+						installer._install_property(entity, name, True)
 
 		for cls in (o.List, o.Dict):
 			installer._install_property(cls, '__items__', False)
