@@ -1,7 +1,7 @@
 # ==============================================================================
 # TEST TRANSPORT
 # ==============================================================================
-# Verify the host-local relay, scoped invalidations and O Changes integration.
+# Verify the host-local relay, scoped invalidations and ObjectChangeQueue integration.
 # ==============================================================================
 
 import json
@@ -12,9 +12,13 @@ import socket
 import subprocess
 import sys
 
-from types import SimpleNamespace
+from functools      import partial
+from types          import SimpleNamespace
+from unittest.mock  import Mock
 
-from almasi import o
+from almasi import a, o
+
+
 class TestTransport(o.Tester):
 
 	# ======================================================================
@@ -67,12 +71,14 @@ import threading
 
 from types import SimpleNamespace
 
-from almasi import o
+from almasi import a, o
 with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 	type(o).__app__ = SimpleNamespace(__lib_path__=directory)
 	o.start()
 
-	assert not o.services.Changes._resources
+	assert o.services.Transport._connection is None
+	o.services.Transport.send([1])
+	o.services.Transport.send(None)
 	assert not any(thread.name == 'o-transport' for thread in threading.enumerate())
 '''
 		result = subprocess.run(
@@ -85,17 +91,18 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 		assert result.returncode == 0, result.stderr
 
 
-	# O Changes publishes locally committed owner IDs to another process.
+	# ObjectChangeQueue publishes locally committed owner IDs to another process.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def test_local_delivery(cls):
+		o.services.ObjectChangeQueue._queue.flush()
 		path = o.services.Transport.path
 		peer = cls._peer(path)
 
 		try:
-			o.services.Changes.publish_change([780001, 780002], local=True)
+			o.services.ObjectChangeQueue.submit([780001, 780002], local=True)
 
-			assert cls._frame(peer) == [780001, 780002]
+			assert set(cls._frame(peer)) == {780001, 780002}
 		finally:
 			peer.close()
 
@@ -108,16 +115,17 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 		received = queue.Queue()
 		changed  = []
 		owner_id = 780003
-		entity   = SimpleNamespace(__invalidate__=lambda: changed.append(owner_id))
+		entity   = SimpleNamespace(__invalidate__=Mock(side_effect=partial(changed.append, owner_id)))
 		cache    = o.services.Cache.entities
 		original = cache.get(owner_id)
-		callback = o.services.Changes.subscribe({owner_id}, received.put)
+		resource = a.Resource({owner_id})
+		resource.subscribe(received.put)
 
 		try:
 			cache[owner_id] = entity
 			peer.sendall(json.dumps([owner_id]).encode('utf-8') + b'\n')
 
-			assert received.get(timeout=2) == frozenset({owner_id})
+			assert received.get(timeout=2) == {owner_id: a.DataManager.CHANGED}
 			assert changed == [owner_id]
 
 			# Incoming messages must never be sent back to the relay.
@@ -131,7 +139,7 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 
 			assert echo is None
 		finally:
-			callback()
+			resource.unsubscribe()
 
 			if original is None:
 				cache.pop(owner_id, None)
@@ -151,15 +159,16 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 		owner_id = 780006
 		cache    = o.services.Cache.entities
 		original = cache.get(owner_id)
-		cache[owner_id] = SimpleNamespace(__invalidate__=lambda: changed.append(owner_id))
-		callback = o.services.Changes.subscribe({owner_id}, received.put)
+		cache[owner_id] = SimpleNamespace(__invalidate__=Mock(side_effect=partial(changed.append, owner_id)))
+		resource = a.Resource({owner_id})
+		resource.subscribe(received.put)
 
 		try:
 			peer.sendall(b'null\n')
-			assert received.get(timeout=2) is None
+			assert received.get(timeout=2) == {owner_id: a.DataManager.CHANGED}
 			assert changed == [owner_id]
 		finally:
-			callback()
+			resource.unsubscribe()
 
 			if original is None:
 				cache.pop(owner_id, None)
@@ -176,7 +185,8 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 		other    = os.path.realpath(path + '-other')
 		peer     = cls._peer(other)
 		received = queue.Queue()
-		callback = o.services.Changes.subscribe({780004}, received.put)
+		resource = a.Resource({780004})
+		resource.subscribe(received.put)
 
 		try:
 			peer.sendall(json.dumps([780004]).encode('utf-8') + b'\n')
@@ -188,9 +198,34 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 
 			assert notification is None
 		finally:
-			callback()
+			resource.unsubscribe()
 			peer.close()
 
+
+	# Reconnection invalidates local observers and informs peers of missed changes.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_reconnect_invalidation(cls):
+		service   = o.services.ObjectChangeQueue
+		transport = o.services.Transport
+		service._queue.flush()
+		peer     = cls._peer(transport.path)
+		resource = a.Resource({780007})
+		received = queue.Queue()
+		resource.subscribe(received.put)
+
+		try:
+			transport._connection.shutdown(socket.SHUT_RDWR)
+
+			assert received.get(timeout=12) == {780007: a.DataManager.CHANGED}
+			peer.settimeout(12)
+			assert cls._frame(peer) is None
+
+			transport.send([780007])
+			assert cls._frame(peer) == [780007]
+		finally:
+			resource.unsubscribe()
+			peer.close()
 
 	# A second O process re-reads committed LMDB state after an IPC update.
 	# ----------------------------------------------------------------------
@@ -206,7 +241,7 @@ import sys
 
 from types import SimpleNamespace
 
-from almasi import o
+from almasi import a, o
 type(o).__app__ = SimpleNamespace(__lib_path__=sys.argv[3])
 o.start(multiprocess=True)
 
@@ -215,15 +250,17 @@ owner_id = int(sys.argv[2])
 received = queue.Queue()
 
 assert o.services.Memory.get(key) == 1
-callback = o.services.Changes.subscribe({owner_id}, received.put)
+resource = a.Resource({owner_id})
+resource.subscribe(received.put)
 
 print('READY', flush=True)
-assert received.get(timeout=12) == frozenset({owner_id})
+assert received.get(timeout=12) == {owner_id: a.DataManager.CHANGED}
 assert o.services.Memory.get(key) == 2
 print('UPDATED', flush=True)
 '''
 		directory = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 		memory.set(key, 1, owner_id)
+		o.services.ObjectChangeQueue._queue.flush()
 		process = subprocess.Popen(
 			[sys.executable, '-c', script, key, str(owner_id), o.__app__.__lib_path__],
 			cwd    = directory,

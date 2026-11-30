@@ -11,7 +11,6 @@ import sys
 import tempfile
 
 from almasi import o
-UNDEFINED = o.Undefined
 
 
 class GarbageInstance:
@@ -30,6 +29,8 @@ class GarbageInstance:
 
 
 class TestGarbage(o.Tester):
+
+	RUNTIME_PREFIX = 'o_garbage_'
 
 	# ----------------------------------------------------------------------
 	@classmethod
@@ -60,57 +61,6 @@ class TestGarbage(o.Tester):
 	def _restore_memory(cls, state):
 		o.DATA_DIR = state['old_data_dir']
 		o.MEMORY_SIZE = state['old_size_key']
-		cls._switch_store(o.DATA_DIR)
-
-		if os.path.isdir(state['root']):
-			shutil.rmtree(state['root'])
-
-	# ----------------------------------------------------------------------
-	@classmethod
-	def _patch_runtime(cls):
-		temp_root = os.path.join(o.__path__, '__tmp__')
-		root      = None
-
-		os.makedirs(temp_root, exist_ok=True)
-		root = tempfile.mkdtemp(prefix='o_garbage_', dir=temp_root)
-
-		state = {
-			'root'         : root,
-			'data_dir'     : o.DATA_DIR,
-			'entities'     : dict(o.services.Cache.entities),
-			'cast_map'     : dict(o.services.Cache.cast_map),
-			'value'        : o.__dict__.get('V', UNDEFINED),
-			'old_size_key' : o.MEMORY_SIZE,
-		}
-
-		o.DATA_DIR = os.path.join('__tmp__', os.path.basename(root))
-		cls._switch_store(o.DATA_DIR)
-		state['memory']  = o.services.Memory
-		state['garbage'] = o.services.Garbage
-
-		if 'V' in o.__dict__:
-			del o.__dict__['V']
-
-		return state
-
-	# ----------------------------------------------------------------------
-	@classmethod
-	def _restore_runtime(cls, state):
-		o.DATA_DIR = state['data_dir']
-		o.MEMORY_SIZE = state['old_size_key']
-
-		o.services.Cache.entities.clear()
-		o.services.Cache.entities.update(state['entities'])
-
-		o.services.Cache.cast_map.clear()
-		o.services.Cache.cast_map.update(state['cast_map'])
-
-		if state['value'] is UNDEFINED:
-			if 'V' in o.__dict__:
-				del o.__dict__['V']
-		else:
-			o.__dict__['V'] = state['value']
-
 		cls._switch_store(o.DATA_DIR)
 
 		if os.path.isdir(state['root']):
@@ -263,7 +213,7 @@ class TestGarbage(o.Tester):
 		state = cls._patch_runtime()
 
 		try:
-			garbage   = state['garbage']
+			garbage   = o.services.Garbage
 			root_name = os.path.basename(state['root'])
 			Node      = o.T.extend(f'GarbageAttrNode_{root_name}')
 			Owner     = o.T.extend(f'GarbageAttrOwner_{root_name}', child=o.F(Node, default=None))
@@ -293,7 +243,7 @@ class TestGarbage(o.Tester):
 		state = cls._patch_runtime()
 
 		try:
-			garbage   = state['garbage']
+			garbage   = o.services.Garbage
 			root_name = os.path.basename(state['root'])
 			Node      = o.T.extend(f'GarbageListNode_{root_name}')
 			Root      = o.T.extend(f'GarbageListRoot_{root_name}', items=o.List)
@@ -327,7 +277,7 @@ class TestGarbage(o.Tester):
 		state = cls._patch_runtime()
 
 		try:
-			garbage   = state['garbage']
+			garbage   = o.services.Garbage
 			root_name = os.path.basename(state['root'])
 			Node      = o.T.extend(f'GarbageDictNode_{root_name}')
 			Root      = o.T.extend(f'GarbageDictRoot_{root_name}', items=o.Dict)

@@ -9,6 +9,9 @@
 # Delegates: Scope collection to Tracker and interception to ObjectReadTracking.
 # ==============================================================================
 
+import subprocess
+import sys
+
 from types import DynamicClassAttribute
 
 from almasi import a, o
@@ -81,3 +84,35 @@ class TestObjectReadTracking(o.Tester):
 		assert {items.id, mapping.id} <= resource.observed_ids
 		assert '__items__' not in o.List.__dict__
 		assert '__items__' not in o.Dict.__dict__
+
+	# Both O installer hooks inherit the same fatal failure policy.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_installer_failure_is_fatal(cls):
+		for method in ('install', 'uninstall'):
+			code = '''
+from unittest.mock import patch
+from almasi import o
+
+installer = o.installers.ObjectReadTracking
+
+with patch.object(installer, '_' + method, side_effect=RuntimeError('object installer probe')):
+	try:
+		getattr(installer, method)(*([print] if method == 'install' else []))
+	except BaseException:
+		print('caught failure')
+
+print('continued')
+'''
+			result = subprocess.run(
+				[sys.executable, '-c', 'method = ' + repr(method) + '\n' + code],
+				capture_output = True,
+				text           = True,
+				timeout        = 30,
+			)
+
+			assert result.returncode == 1, result
+			assert 'Infrastructure operation failed' in result.stderr
+			assert 'object installer probe' in result.stderr
+			assert 'caught failure' not in result.stdout
+			assert 'continued' not in result.stdout
