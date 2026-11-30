@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: 5f4e37db7e7596cd888d7493a7a13edfe115b961
+          ref: 7f3723d5bc85daa6e46e0e3b0a2c4f10bb1a2ab2
           path: core
       - uses: actions/checkout@v4
         with:

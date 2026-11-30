@@ -19,11 +19,14 @@ notifications and clears tracked Zone caches. A post-commit submission failure
 raises RuntimeError('LMDB committed; ObjectChangeQueue submission failed');
 the database has already committed.
 
-ObjectChangeQueue.submit(changes, local: bool) accepts native committed
+ObjectChangeQueue.submit(changes, is_local: bool) accepts native committed
 list/set/frozenset batches or None (full invalidation), transferring the
 batch without producer-side copying. Empty batches do not enqueue. Its
 private Core queue coalesces adjacent same-origin batches with the inherited
-100 ms accumulation window; local and remote groups remain distinct. Local delivery
+100 ms accumulation window when a local batch starts a burst. Already
+coalesced remote batches skip a new wait if they start a burst, but do not
+interrupt an existing wait. Local and remote groups remain distinct; one
+worker and one FIFO path serve both inputs and both outputs. Local delivery
 calls Transport.send (a no-op without an active connection for the current
 store), remote delivery invalidates Cache without echo. Both then call
 ObjectManager.receive_updates. A remote cache invalidation failure logs

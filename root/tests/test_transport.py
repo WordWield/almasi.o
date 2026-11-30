@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 		peer = cls._peer(path)
 
 		try:
-			o.services.ObjectChangeQueue.submit([780001, 780002], local=True)
+			o.services.ObjectChangeQueue.submit([780001, 780002], is_local=True)
 
 			assert set(cls._frame(peer)) == {780001, 780002}
 		finally:

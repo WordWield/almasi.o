@@ -59,12 +59,12 @@ class ObjectManager(o.DataManager):
 
 	# Record committed local IDs before forwarding them to normal delivery.
 	# ----------------------------------------------------------------------
-	def _submit_tracked(self, changes, local):
+	def _submit_tracked(self, changes, is_local):
 		try:
-			if local is True:
+			if is_local is True:
 				self._record_writes(changes)
 		finally:
-			o.services.ObjectChangeQueue.submit(changes, local=local)
+			o.services.ObjectChangeQueue.submit(changes, is_local=is_local)
 
 	# Observe successful commits while at least one write scope is active.
 	# ----------------------------------------------------------------------

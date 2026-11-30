@@ -44,7 +44,7 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 	# Bypass queue submission only in the stub measurement.
 	# ----------------------------------------------------------------------
 	@staticmethod
-	def _ignore_submission(changes, local):
+	def _ignore_submission(changes, is_local):
 		return None
 
 	# Each sample runs in a fresh process with an independent LMDB store.
@@ -74,7 +74,7 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 					# ----------------------------------------------------------
 					callback = a.Resource({BLOCK_ID})
 					callback.subscribe(partial(cls._block, entered, release))
-					queue.submit([BLOCK_ID], local=True)
+					queue.submit([BLOCK_ID], is_local=True)
 					assert entered.wait(5), 'Worker did not pause'
 
 				elif mode == 'subscriber':
@@ -100,7 +100,7 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 				started = time.perf_counter_ns()
 
 				for index in range(size):
-					publish(ids, local=True)
+					publish(ids, is_local=True)
 
 				result['publish_only'] = (time.perf_counter_ns() - started) / (1000 * size)
 
