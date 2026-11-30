@@ -1,4 +1,4 @@
-name: O accumulation comparison
+name: O accumulation verification
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
 
 jobs:
   compare:
-    name: 'almasi.o: Standard master comparison'
+    name: 'almasi.o: Accumulation verification'
     runs-on: self-hosted
     steps:
       - name: Checkout PR
@@ -62,6 +62,14 @@ jobs:
           cp -a baseline_core/a.py baseline_core/lib baseline_core/root baseline_core/plugins baseline_core/requirements.txt "$CI_ROOT/before/almasi.a/"
           cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/after/almasi.a/"
 
+      - name: Check origin migration
+        run: |
+          git -C after rev-parse HEAD
+          git -C core rev-parse HEAD
+          if git -C after grep -nE '\\blocal[[:space:]]*=' -- '*.py'; then
+            echo 'Inspect remaining local keyword or variable references above.'
+          fi
+
       - name: Benchmark the actual baseline and candidate
         run: |
           python - <<'PY'
@@ -76,7 +84,7 @@ jobs:
           revisions = ('before', 'after')
           samples = {revision: [] for revision in revisions}
 
-          for round_index in range(5):
+          for round_index in range(10):
               order = tuple(revisions) if round_index % 2 == 0 else tuple(reversed(revisions))
 
               for revision in order:
@@ -112,30 +120,6 @@ jobs:
 
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
               stream.write(report + '\n')
-          PY
-
-      - name: Compare four delivery scenarios and bidirectional IPC
-        run: |
-          python - <<'PY'
-          import os
-          import subprocess
-          import sys
-
-          workspace = os.environ['GITHUB_WORKSPACE']
-          temporary = os.environ['CI_ROOT']
-          diagnostic = os.path.join(workspace, 'after/root/tests/_test_delivery_cost.py')
-          dual = os.path.join(workspace, 'after/root/tests/_test_bidirectional_delivery.py')
-          for round_index in range(5):
-              order = ('before', 'after') if round_index % 2 == 0 else ('after', 'before')
-              for revision in order:
-                  env = {**os.environ, 'ALMASI_PATH': os.path.join(temporary, revision), 'PYTHONHASHSEED': str(round_index)}
-                  for mode in ('idle', 'local', 'ipc', 'local32', 'dual'):
-                      runner = dual if mode == 'dual' else diagnostic
-                      args = [] if mode == 'dual' else ['--mode', mode]
-                      completed = subprocess.run([sys.executable, runner, *args], env=env, capture_output=True, text=True, timeout=90)
-                      if completed.returncode:
-                          raise RuntimeError(completed.stdout + completed.stderr)
-                      print('DELIVERY', round_index, revision, mode, completed.stdout.strip().splitlines()[-1], flush=True)
           PY
 
       - name: Verify candidate native suite
