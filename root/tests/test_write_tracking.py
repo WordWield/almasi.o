@@ -4,9 +4,12 @@
 # Collect owner IDs in MemoryBatch; publish once after LMDB commit.
 # ==============================================================================
 
-from types import SimpleNamespace
+from functools import partial
+from unittest.mock import Mock
 
 from almasi import o
+
+
 class TestWriteTracking(o.Tester):
 	RUNTIME_PREFIX = 'o_write_tracking_'
 
@@ -14,25 +17,39 @@ class TestWriteTracking(o.Tester):
 	# PRIVATE METHODS
 	# ======================================================================
 
-	# Capture the exact order of Changes calls.
+	# Record the native ID batch at the successful commit boundary.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _record_commit(events, ids, local):
+		assert local is True
+
+		if ids is None:
+			events.append(('change', None))
+		else:
+			events.extend(('change', identifier) for identifier in ids)
+
+		events.append(('publish', None))
+
+	# Observe the producer callable without replacing storage or transactions.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def _observe(cls):
 		events = []
-
-		def publish_change(ids, local=True):
-			assert local
-
-			if ids is None:
-				events.append(('change', None))
-			else:
-				events.extend(('change', id) for id in ids)
-
-			events.append(('publish', None))
-
-		o.services.Memory.sync = SimpleNamespace(publish_change=publish_change)
+		o.services.Memory.submit_changes = partial(cls._record_commit, events)
 
 		return events
+
+	# Verify that a new LMDB read can see the committed value at publication.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _check_committed(events, memory, key, owner_id, ids, local):
+		assert memory._write is None
+		assert ids == [owner_id] and local is True
+
+		with memory.env.begin() as tx:
+			assert memory.from_bytes(tx.get(memory._key(key))) == 17
+
+		events.append(('publish', None))
 
 	# ======================================================================
 	# PUBLIC METHODS
@@ -65,7 +82,7 @@ class TestWriteTracking(o.Tester):
 				('publish', None),
 			]
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
 	# Collection happens during writes; publication happens after commit.
@@ -83,25 +100,16 @@ class TestWriteTracking(o.Tester):
 			with memory.env.begin() as tx:
 				assert tx.get(memory._key(key)) is None
 
-			def publish_change(ids, local=True):
-				assert memory._write is None
-				assert ids == [owner_id] and local
-
-				with memory.env.begin() as tx:
-					assert memory.from_bytes(tx.get(memory._key(key))) == 17
-
-				events.append(('publish', None))
-
-			memory.sync = SimpleNamespace(publish_change=publish_change)
+			memory.submit_changes = partial(cls._check_committed, events, memory, key, owner_id)
 			memory.set(key, 17, owner_id)
 
 			assert events == [('publish', None)]
 			assert list(memory.keys('changes/')) == []
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
-	# Each mutation sends one immediate ID and one commit confirmation.
+	# Each mutation reports its affected owner after commit.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def test_field_writes_and_deletion(cls):
@@ -122,7 +130,7 @@ class TestWriteTracking(o.Tester):
 			assert events[-1] == ('publish', None)
 			assert item.value == 0
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
 	# Collection changes report their collection identity.
@@ -150,7 +158,7 @@ class TestWriteTracking(o.Tester):
 			assert list(items) == [3, 4]
 			assert dict(mapping.items()) == {'a': 2}
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
 	# Instance creation and deletion also report parent-class membership.
@@ -173,7 +181,7 @@ class TestWriteTracking(o.Tester):
 
 			assert {item.id, Model.id} <= dropped
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
 	# Class creation and deletion also report the parent-class ID.
@@ -196,10 +204,10 @@ class TestWriteTracking(o.Tester):
 
 			assert {Child.id, Base.id} <= dropped
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
-	# Nested writes send immediately, including duplicates, but commit once.
+	# Nested writes retain duplicate IDs until one outer commit.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def test_nested_commit_and_no_deduplication(cls):
@@ -233,10 +241,10 @@ class TestWriteTracking(o.Tester):
 			assert memory.get('o.T.WriteNested._1.left') == 3
 			assert memory.get('o.T.WriteNested._1.right') == 2
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
-	# Rollback leaves pre-invalidation for Changes timeout but no confirmation.
+	# Rollback leaves pre-invalidation for without a committed notification.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def test_rollback_does_not_confirm(cls):
@@ -264,7 +272,7 @@ class TestWriteTracking(o.Tester):
 				('publish', None),
 			]
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
 	# Every administrative change explicitly supplies its affected IDs.
@@ -289,7 +297,7 @@ class TestWriteTracking(o.Tester):
 			written = {owner for name, owner in events if name == 'change'}
 			assert {12345, 23456, 34567, 45678, 56789, memory.root_id} <= written
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
 	# Services propagate known IDs without interpreting storage keys.
@@ -320,7 +328,7 @@ class TestWriteTracking(o.Tester):
 				('publish', None),
 			]
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
 	# Auth writes notify the root instance and their target node.
@@ -343,7 +351,7 @@ class TestWriteTracking(o.Tester):
 			]
 		finally:
 			o.TREE_MODE = old_mode
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
 	# Clear reports owner once for an instance zone.
@@ -367,7 +375,7 @@ class TestWriteTracking(o.Tester):
 			]
 			assert memory.get('o.T.WriteClear._1.a') is o.Undefined
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
 	# Mixed-owner prefix removal uses caller-provided IDs, not key parsing.
@@ -392,7 +400,7 @@ class TestWriteTracking(o.Tester):
 			assert o.services.Id.hash('o.T.WriteMixed._2') in written
 			assert events[-1] == ('publish', None)
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
 	# Bulk deletion can explicitly notify the owner and referenced targets.
@@ -413,7 +421,7 @@ class TestWriteTracking(o.Tester):
 			assert zone.owner_id in written
 			assert 12345 in written
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
 	# Provided owner IDs are sent directly, without hashing or parsing.
@@ -433,10 +441,10 @@ class TestWriteTracking(o.Tester):
 				('publish', None),
 			]
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
-	# Direct memory writes require an ID even when Changes is disconnected.
+	# Direct memory writes require an ID even when IPC is inactive.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def test_owner_id_is_required(cls):
@@ -454,7 +462,7 @@ class TestWriteTracking(o.Tester):
 			assert failed
 			assert memory.get('custom/no_owner') is o.Undefined
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
 	# Neither missing deletes nor empty write batches emit notifications.
@@ -475,24 +483,24 @@ class TestWriteTracking(o.Tester):
 
 			assert events == []
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
-	# Disconnected Changes does not change the explicit owner-ID contract.
+	# Inactive IPC does not change the explicit owner-ID contract.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def test_writes_with_native_sync(cls):
+	def test_writes_with_native_queue(cls):
 		state = cls._patch_runtime()
 
 		try:
 			memory = o.services.Memory
-			assert memory.sync is o.services.Changes
+			assert memory.submit_changes == o.services.ObjectChangeQueue.submit
 			memory.set('o.T.WriteStandalone._1.value', 10, o.services.Id.hash('o.T.WriteStandalone._1'))
 
 			assert memory.get('o.T.WriteStandalone._1.value') == 10
 			assert list(memory.keys('changes/')) == []
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
 
@@ -529,7 +537,7 @@ class TestWriteTracking(o.Tester):
 		finally:
 			cls._restore_runtime(state)
 
-	# A Changes error after commit reports committed data without a write rollback.
+	# A queue submission error after commit reports committed data without a write rollback.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def test_failed_commit_confirmation_reports_committed_write(cls):
@@ -539,30 +547,25 @@ class TestWriteTracking(o.Tester):
 			memory   = o.services.Memory
 			key      = 'o.T.WriteCommitError._1.value'
 			owner_id = o.services.Id.hash('o.T.WriteCommitError._1')
-			events   = []
 
-
-			def fail(ids, local=True):
-				events.append('publish')
-				raise ValueError('transport failed after commit')
-
-			memory.sync = SimpleNamespace(publish_change=fail)
+			failure = Mock(side_effect=ValueError('transport failed after commit'))
+			memory.submit_changes = failure
 			committed = False
 
 			try:
 				memory.set(key, 7, owner_id)
 			except RuntimeError as error:
 				committed = (
-					str(error) == 'LMDB committed; Changes publication failed'
+					str(error) == 'LMDB committed; ObjectChangeQueue submission failed'
 					and isinstance(error.__cause__, ValueError)
 				)
 
 			assert committed
-			assert events == ['publish']
+			failure.assert_called_once_with([owner_id], local=True)
 			assert memory._write is None
 			assert memory.get(key) == 7
 		finally:
-			o.services.Memory.sync = o.services.Changes
+			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
 			cls._restore_runtime(state)
 
 	# A caught nested body failure still forces the outer batch to roll back.

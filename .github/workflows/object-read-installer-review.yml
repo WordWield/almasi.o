@@ -1,10 +1,12 @@
 name: O read installer review
 on:
+  push:
+    branches: [experiment/resource-tests]
   workflow_dispatch:
 
 jobs:
   compare:
-    name: 'almasi.o: Resource tracking migration'
+    name: 'almasi.o: Resource delivery and tracking tests'
     runs-on: self-hosted
     timeout-minutes: 15
     steps:
@@ -13,7 +15,7 @@ jobs:
           path: after
       - uses: actions/checkout@v4
         with:
-          ref: 6effb43120b296e5b3caca18cafd561c3ed2f2f1
+          ref: 55343f30c7ed95bd610c8e80f0ccae60fec057be
           path: before
       - uses: actions/checkout@v4
         with:
@@ -108,28 +110,34 @@ jobs:
                   before, after = (statistics.median(row[key] for row in samples[revision, mode]) for revision in ('before', 'after'))
                   print(f'| {key} | {before:.6f} | {after:.6f} | {(after / before - 1) * 100:+.2f}% |', flush=True)
           PY
-      - name: Verify native installer integration
-        if: always()
+      - name: Verify native resource integration
         run: |
           ALMASI_PATH="$CI_ROOT/after" python - <<'PY'
+          import sys
           import tempfile
           from types import SimpleNamespace
           from almasi import o
+          sys.path.insert(0, 'after/root')
+          import tester
           with tempfile.TemporaryDirectory() as directory:
               type(o).__app__ = SimpleNamespace(__lib_path__=directory)
               o.start(tree_mode=False)
               try:
-                  import sys
-                  sys.path.insert(0, 'after/root')
-                  import tester
-                  assert o.tests.TestObjectReadTracking.run() == 2
+                  o.tests.TestObjectReadTracking.run()
                   o.tests.TestTracker.run()
                   o.tests.TestTrackerPublicApi.run()
                   o.tests.TestTrackerTransparency.run()
                   o.tests.TestTrackerWrites.run()
+                  o.tests.TestWriteTracking.run()
+                  o.tests.TestObjectChangeQueue.run()
+                  o.tests.TestResource.run()
+                  o.tests.TestTransport.run()
               finally:
+                  o.services.ObjectChangeQueue._queue.flush()
                   o.services.Memory.env.close()
           PY
+      - name: Run complete native suite
+        run: ALMASI_PATH="$CI_ROOT/after" python after/root/test.py
       - name: Clean isolated environment
         if: always()
         run: |

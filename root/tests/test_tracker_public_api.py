@@ -152,6 +152,78 @@ class TestTrackerPublicApi(o.Tester):
 		finally:
 			cls._restore_runtime(state)
 
+	# A shallow data read observes its owner even without persistent fields.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_shallow_data_observation(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Model = o.T.extend('TrackerShallowEmpty')
+			item  = Model()
+
+			with a.services.Tracker.track_reads() as reads:
+				assert item.to_data_shallow() == {}
+
+			assert item.id in reads.observed_ids
+		finally:
+			cls._restore_runtime(state)
+
+	# Observe the node identities of an actual rendered persistent tree.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_tree_observation(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Node = o.T.extend('TrackerTreeNode', children=o.F(list, default=None))
+			leaf = Node(description='Leaf')
+			root = Node(description='Root', children=[leaf])
+			tree = o.Tree(root)
+			text = tree.render()
+
+			with a.services.Tracker.track_reads() as reads:
+				assert tree.render() == text
+
+			assert {root.id, leaf.id} <= reads.observed_ids
+		finally:
+			cls._restore_runtime(state)
+
+	# Serialization alone must observe an empty structured instance.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_empty_serialization_observation(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Model = o.T.extend('TrackerSerializedEmpty')
+			item  = Model()
+
+			with a.services.Tracker.track_reads() as reads:
+				assert item.serialize()
+
+			assert item.id in reads.observed_ids
+		finally:
+			cls._restore_runtime(state)
+
+	# Observe integer existence checks and root-owned route lookups.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_existence_identity_forms(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Model = o.T.extend('TrackerExistenceForms')
+			item  = Model()
+
+			with a.services.Tracker.track_reads() as reads:
+				assert o.services.Entity.exists(item.id)
+				assert not o.services.Entity.exists('missing_tracker_route')
+
+			assert {item.id, o.T.id} <= reads.observed_ids
+		finally:
+			cls._restore_runtime(state)
+
 	# Newly introduced observation paths must restore their original methods.
 	# ----------------------------------------------------------------------
 	@classmethod

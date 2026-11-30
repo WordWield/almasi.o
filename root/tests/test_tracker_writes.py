@@ -8,6 +8,8 @@ import asyncio
 import threading
 
 from concurrent.futures import ThreadPoolExecutor
+from queue              import Queue
+from unittest.mock      import patch
 
 from almasi import a, o
 
@@ -353,6 +355,61 @@ class TestTrackerWrites(o.Tester):
 		finally:
 			cls._restore_runtime(state)
 
+	# Record committed writes without replacing their asynchronous delivery.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_tracking_preserves_delivery(cls):
+		service = o.services.ObjectChangeQueue
+		service._queue.flush()
+		state    = cls._patch_runtime()
+		resource = a.Resource({1801})
+		received = Queue()
+		resource.subscribe(received.put)
+
+		try:
+			with a.services.Tracker.track_writes() as writes:
+				o.services.Memory.set('tracking/delivery', 1, 1801)
+				assert received.get(timeout=5) == {1801: a.DataManager.CHANGED}
+
+			assert writes.observed_ids == {1801}
+			o.services.Memory.set('tracking/delivery', 2, 1801)
+			assert received.get(timeout=5) == {1801: a.DataManager.CHANGED}
+			assert writes.observed_ids == {1801}
+		finally:
+			resource.unsubscribe()
+			service._queue.flush()
+			cls._restore_runtime(state)
+
+	# A failed recorder cannot suppress delivery of an already committed write.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_recording_failure_preserves_delivery(cls):
+		service = o.services.ObjectChangeQueue
+		service._queue.flush()
+		state    = cls._patch_runtime()
+		resource = a.Resource({1802})
+		received = Queue()
+		memory   = o.services.Memory
+		resource.subscribe(received.put)
+
+		try:
+			failed = False
+
+			try:
+				with a.services.Tracker.track_writes():
+					with patch.object(o.services.ObjectManager, '_record_writes', side_effect=ValueError('record failure')):
+						memory.set('tracking/record_failure', 7, 1802)
+			except RuntimeError as error:
+				failed = str(error) == 'LMDB committed; ObjectChangeQueue submission failed'
+
+			assert failed
+			assert memory.get('tracking/record_failure') == 7
+			assert received.get(timeout=5) == {1802: a.DataManager.CHANGED}
+			assert memory.submit_changes == service.submit
+		finally:
+			resource.unsubscribe()
+			service._queue.flush()
+			cls._restore_runtime(state)
 
 
 if __name__ == '__main__':
