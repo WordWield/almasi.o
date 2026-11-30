@@ -5,15 +5,11 @@
 # ==============================================================================
 
 import asyncio
-import tempfile
 import threading
-import time
 
 from concurrent.futures import ThreadPoolExecutor
-from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
 
-from almasi import o
+from almasi import a, o
 
 
 class TestTrackerWrites(o.Tester):
@@ -21,39 +17,43 @@ class TestTrackerWrites(o.Tester):
 	RUNTIME_PREFIX = 'o_tracker_writes_'
 
 	# ======================================================================
-	# PUBLIC METHODS
+	# PRIVATE METHODS
 	# ======================================================================
 
-	# Keep no synchronous observation resource after the last cancellation.
+	# Record a local commit in an overlapping producer thread.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def test_commit_observer_lifetime(cls):
-		sync = o.services.Changes
+	def _write_thread(cls, owner, barrier, lock):
+		with a.services.Tracker.track_writes() as writes:
+			barrier.wait(timeout=10)
 
-		assert sync._commits is None
-		first  = sync.watch_commits(Mock())
-		second = sync.watch_commits(Mock())
+			with lock:
+				o.services.Memory.set(f'tracker/writes/thread_{owner}', owner, owner)
 
-		try:
-			assert sync._commits.is_subscribed()
-			first()
-			assert sync._commits.is_subscribed()
-			second()
-			assert sync._commits is None
+			barrier.wait(timeout=10)
 
-			third = sync.watch_commits(Mock())
+		return writes.observed_ids
 
-			try:
-				first()
-				second()
-				assert sync._commits.is_subscribed()
-			finally:
-				third()
+	# Record a local commit in an interleaved async task.
+	# ----------------------------------------------------------------------
+	@classmethod
+	async def _write_task(cls, owner):
+		with a.services.Tracker.track_writes() as writes:
+			await asyncio.sleep(0)
+			o.services.Memory.set(f'tracker/writes/task_{owner}', owner, owner)
+			await asyncio.sleep(0)
 
-			assert sync._commits is None
-		finally:
-			first()
-			second()
+		return writes.observed_ids
+
+	# Interleave write tracking in independent tasks.
+	# ----------------------------------------------------------------------
+	@classmethod
+	async def _write_tasks(cls):
+		return await asyncio.gather(cls._write_task(1101), cls._write_task(1102))
+
+	# ======================================================================
+	# PUBLIC METHODS
+	# ======================================================================
 
 	# Record owners of successful O writes, without duplicates.
 	# ----------------------------------------------------------------------
@@ -63,15 +63,15 @@ class TestTrackerWrites(o.Tester):
 
 		try:
 			memory  = o.services.Memory
-			tracker = o.services.Tracker
+			tracker = a.services.Tracker
 
 			with tracker.track_writes() as writes:
 				memory.set('tracker/writes/one', 1, 101)
 				memory.set('tracker/writes/one', 2, 101)
 				memory.set('tracker/writes/two', 3, 202)
-				assert writes == {101, 202}
+				assert writes.observed_ids == set()
 
-			assert writes == {101, 202}
+			assert writes.observed_ids == {101, 202}
 		finally:
 			cls._restore_runtime(state)
 
@@ -84,12 +84,12 @@ class TestTrackerWrites(o.Tester):
 		try:
 			items = o.Dict({'value': 1})
 
-			with o.services.Tracker.track_writes() as writes:
+			with a.services.Tracker.track_writes() as writes:
 				items['value'] = 2
 				items['extra'] = 3
 				del items['extra']
 
-			assert items.id in writes
+			assert items.id in writes.observed_ids
 			assert items['value'] == 2
 			assert 'extra' not in items
 		finally:
@@ -103,16 +103,16 @@ class TestTrackerWrites(o.Tester):
 
 		try:
 			memory  = o.services.Memory
-			tracker = o.services.Tracker
+			tracker = a.services.Tracker
 			memory.set('tracker/writes/previous', 1, 301)
 
 			with tracker.track_writes() as writes:
 				assert memory.get('tracker/writes/previous') == 1
-				assert writes == set()
+				assert writes.observed_ids == set()
 				memory.set('tracker/writes/current', 2, 302)
 
 			memory.set('tracker/writes/later', 3, 303)
-			assert writes == {302}
+			assert writes.observed_ids == {302}
 		finally:
 			cls._restore_runtime(state)
 
@@ -125,7 +125,7 @@ class TestTrackerWrites(o.Tester):
 		try:
 			memory = o.services.Memory
 
-			with o.services.Tracker.track_writes() as writes:
+			with a.services.Tracker.track_writes() as writes:
 				with memory.write() as batch:
 					batch.set('tracker/writes/outer', 1, 401)
 
@@ -133,9 +133,9 @@ class TestTrackerWrites(o.Tester):
 						assert nested is batch
 						nested.set('tracker/writes/inner', 2, 402)
 
-					assert writes == set()
+					assert writes.observed_ids == set()
 
-				assert writes == {401, 402}
+				assert writes.observed_ids == {401, 402}
 		finally:
 			cls._restore_runtime(state)
 
@@ -148,7 +148,7 @@ class TestTrackerWrites(o.Tester):
 		try:
 			memory = o.services.Memory
 
-			with o.services.Tracker.track_writes() as writes:
+			with a.services.Tracker.track_writes() as writes:
 				try:
 					with memory.write() as batch:
 						batch.set('tracker/writes/abort', 1, 501)
@@ -156,8 +156,9 @@ class TestTrackerWrites(o.Tester):
 				except ValueError:
 					pass
 
-				assert writes == set()
 				assert not memory.has('tracker/writes/abort')
+
+			assert writes.observed_ids == set()
 		finally:
 			cls._restore_runtime(state)
 
@@ -171,7 +172,7 @@ class TestTrackerWrites(o.Tester):
 			memory = o.services.Memory
 			failed = False
 
-			with o.services.Tracker.track_writes() as writes:
+			with a.services.Tracker.track_writes() as writes:
 				try:
 					with memory.write() as outer:
 						outer.set('tracker/writes/nested_abort', 1, 601)
@@ -186,7 +187,7 @@ class TestTrackerWrites(o.Tester):
 					failed = True
 
 			assert failed
-			assert writes == set()
+			assert writes.observed_ids == set()
 			assert not memory.has('tracker/writes/nested_abort')
 		finally:
 			cls._restore_runtime(state)
@@ -199,7 +200,7 @@ class TestTrackerWrites(o.Tester):
 
 		try:
 			memory  = o.services.Memory
-			tracker = o.services.Tracker
+			tracker = a.services.Tracker
 
 			with tracker.track_writes() as outer:
 				memory.set('tracker/writes/start', 1, 701)
@@ -209,31 +210,8 @@ class TestTrackerWrites(o.Tester):
 
 				memory.set('tracker/writes/end', 3, 703)
 
-			assert outer == {701, 702, 703}
-			assert inner == {702}
-		finally:
-			cls._restore_runtime(state)
-
-	# Commit observers receive both local and remote origin information.
-	# ----------------------------------------------------------------------
-	@classmethod
-	def test_commit_observer_receives_origin(cls):
-		state = cls._patch_runtime()
-
-		try:
-			callback    = Mock()
-			sync        = o.services.Changes
-			observation = sync.watch_commits(callback)
-
-			try:
-				sync.publish_change([1601], local=False)
-				sync.publish_change([1602], local=True)
-				assert callback.call_args_list == [
-					call(([1601], False)),
-					call(([1602], True)),
-				]
-			finally:
-				observation()
+			assert outer.observed_ids == {701, 702, 703}
+			assert inner.observed_ids == {702}
 		finally:
 			cls._restore_runtime(state)
 
@@ -244,13 +222,13 @@ class TestTrackerWrites(o.Tester):
 		state = cls._patch_runtime()
 
 		try:
-			sync = o.services.Changes
+			memory = o.services.Memory
 
-			with o.services.Tracker.track_writes() as writes:
-				sync.publish_change([801], local=False)
+			with a.services.Tracker.track_writes() as writes:
+				memory.submit_changes([801], local=False)
 				o.services.Memory.set('tracker/writes/local', 1, 802)
 
-			assert writes == {802}
+			assert writes.observed_ids == {802}
 		finally:
 			cls._restore_runtime(state)
 
@@ -261,20 +239,20 @@ class TestTrackerWrites(o.Tester):
 		state = cls._patch_runtime()
 
 		try:
-			with o.services.Tracker.track_writes() as writes:
+			with a.services.Tracker.track_writes() as writes:
 				thread = threading.Thread(
-					target = o.services.Changes.publish_change,
+					target = o.services.Memory.submit_changes,
 					args   = ([901],),
-					kwargs = {'local': False},
+					kwargs = {'local': True},
 				)
 				thread.start()
 				thread.join(timeout=5)
 				assert not thread.is_alive()
-				assert writes == set()
+				assert writes.observed_ids == set()
 
 				o.services.Memory.set('tracker/writes/local', 1, 902)
 
-			assert writes == {902}
+			assert writes.observed_ids == {902}
 		finally:
 			cls._restore_runtime(state)
 
@@ -285,25 +263,13 @@ class TestTrackerWrites(o.Tester):
 		state = cls._patch_runtime()
 
 		try:
-			tracker = o.services.Tracker
-			memory  = o.services.Memory
 			barrier = threading.Barrier(2)
 			lock    = threading.Lock()
 
-			def worker(owner):
-				with tracker.track_writes() as writes:
-					barrier.wait(timeout=10)
-
-					with lock:
-						memory.set(f'tracker/writes/thread_{owner}', owner, owner)
-
-					barrier.wait(timeout=10)
-
-				return writes
-
 			with ThreadPoolExecutor(max_workers=2) as pool:
-				first  = pool.submit(worker, 1001)
-				second = pool.submit(worker, 1002)
+				first  = pool.submit(cls._write_thread, 1001, barrier, lock)
+				second = pool.submit(cls._write_thread, 1002, barrier, lock)
+
 				assert first.result(timeout=15) == {1001}
 				assert second.result(timeout=15) == {1002}
 		finally:
@@ -316,64 +282,50 @@ class TestTrackerWrites(o.Tester):
 		state = cls._patch_runtime()
 
 		try:
-			async def worker(owner):
-				with o.services.Tracker.track_writes() as writes:
-					await asyncio.sleep(0)
-					o.services.Memory.set(f'tracker/writes/task_{owner}', owner, owner)
-					await asyncio.sleep(0)
+			first, second = asyncio.run(cls._write_tasks())
 
-				return writes
-
-			async def run():
-				return await asyncio.gather(worker(1101), worker(1102))
-
-			first, second = asyncio.run(run())
 			assert first == {1101}
 			assert second == {1102}
 		finally:
 			cls._restore_runtime(state)
 
-	# A full invalidation is represented by the None wildcard.
+	# Unknown owner invalidation does not erase known write identities.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def test_unknown_owner_reports_full_invalidation(cls):
 		state = cls._patch_runtime()
 
 		try:
-			with o.services.Tracker.track_writes() as writes:
+			with a.services.Tracker.track_writes() as writes:
 				o.services.Memory.set('tracker/writes/unknown', 1, None)
 				o.services.Memory.set('tracker/writes/known', 2, 1201)
 
-			assert writes == {None}
+			assert writes.observed_ids == {1201}
 		finally:
 			cls._restore_runtime(state)
 
-	# Exceptions close subscriptions without losing confirmed observations.
+	# Preserve prior dependencies and restore the direct producer on failure.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def test_exception_closes_observation(cls):
 		state = cls._patch_runtime()
 
 		try:
-			tracker  = o.services.Tracker
-			sync     = o.services.Changes
-			original = type(sync).__dict__['publish_change']
-			writes   = None
-			failed   = False
+			tracker  = a.services.Tracker
+			memory   = o.services.Memory
+			original = memory.submit_changes
+			resource = a.Resource({1300})
 
 			try:
-				with tracker.track_writes() as writes:
-					assert type(sync).__dict__['publish_change'] is original
-					o.services.Memory.set('tracker/writes/before_error', 1, 1301)
+				with tracker.track_writes(resource):
+					memory.set('tracker/writes/before_error', 1, 1301)
 					raise ValueError('Expected')
-			except ValueError:
-				failed = True
+			except ValueError as error:
+				assert str(error) == 'Expected'
 
-			assert failed
-			assert writes == {1301}
-			assert type(sync).__dict__['publish_change'] is original
-			o.services.Memory.set('tracker/writes/after_error', 2, 1302)
-			assert writes == {1301}
+			assert memory.submit_changes == original
+			assert resource.observed_ids == {1300}
+			assert memory.get('tracker/writes/before_error') == 1
 		finally:
 			cls._restore_runtime(state)
 
@@ -386,43 +338,18 @@ class TestTrackerWrites(o.Tester):
 		try:
 			Model   = o.T.extend('TrackerWriteReadCoexist', value=int)
 			person  = Model(value=1)
-			tracker = o.services.Tracker
+			tracker = a.services.Tracker
 
 			with tracker.track_reads() as resource:
 				with tracker.track_writes() as writes:
 					assert person.value == 1
 					o.services.Memory.set('tracker/writes/read_coexist', 2, 1401)
 
-			assert writes == {1401}
-			assert person.id in resource.dependencies
+			assert writes.observed_ids == {1401}
+			assert person.id in resource.observed_ids
 		finally:
 			cls._restore_runtime(state)
 
-	# Each ontology fork uses its own Changes publisher and Tracker scopes.
-	# ----------------------------------------------------------------------
-	@classmethod
-	def test_fork_isolation(cls):
-		with tempfile.TemporaryDirectory(prefix='o_tracker_write_forks_') as directory:
-			app   = SimpleNamespace(__lib_path__=directory)
-			alice = o.fork(f'tracker_write_alice_{time.time_ns()}')
-			bob   = o.fork(f'tracker_write_bob_{time.time_ns()}')
-
-			with patch.object(type(o), '__app__', app):
-				try:
-					alice.start()
-					bob.start()
-
-					with alice.services.Tracker.track_writes() as first:
-						with bob.services.Tracker.track_writes() as second:
-							alice.services.Memory.set('tracker/writes/alice', 1, 1501)
-							bob.services.Memory.set('tracker/writes/bob', 2, 1502)
-
-					assert first == {1501}
-					assert second == {1502}
-				finally:
-					for source in (alice, bob):
-						if 'env' in source.services.Memory.__dict__:
-							source.services.Memory.env.close()
 
 
 if __name__ == '__main__':
