@@ -127,15 +127,18 @@ class TestTrackerWrites(o.Tester):
 
 			with a.services.Tracker.track_writes() as writes:
 				with memory.write() as batch:
-					batch.set('tracker/writes/outer', 1, 401)
+					with a.services.Tracker.track_writes() as pending:
+						batch.set('tracker/writes/outer', 1, 401)
 
-					with memory.write() as nested:
-						assert nested is batch
-						nested.set('tracker/writes/inner', 2, 402)
+						with memory.write() as nested:
+							assert nested is batch
+							nested.set('tracker/writes/inner', 2, 402)
 
-					assert writes.observed_ids == set()
+					assert pending.observed_ids == set()
 
-				assert writes.observed_ids == {401, 402}
+				assert writes.observed_ids == set()
+
+			assert writes.observed_ids == {401, 402}
 		finally:
 			cls._restore_runtime(state)
 
