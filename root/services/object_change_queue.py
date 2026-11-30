@@ -44,10 +44,7 @@ class ObjectChangeQueue(o.Singleton):
 	# ----------------------------------------------------------------------
 	def initialize(self):
 		self._receive_updates = o.services.ObjectManager.receive_updates
-		self._queue           = o.ChangeQueue(
-			on_change   = self._on_change,
-			interval_ms = 0.1
-		)
+		self._queue           = o.ChangeQueue(on_change=self._on_change)
 
 	# Queue a committed ID batch without copying it on the producer thread.
 	# Callers must supply a boolean local/remote origin.
