@@ -148,12 +148,22 @@ def measure(mode):
 		memory  = o.services.Memory
 		queue.flush()
 
+		# Report and release startup observers only in the isolated diagnostic.
+		# --------------------------------------------------------------
+		startup_resources = tuple(a.DataManager._resources)
+		startup_observed  = [sorted(map(str, item.observed_ids)) for item in startup_resources]
+		print('STARTUP_RESOURCES', json.dumps(startup_observed), flush=True)
+
+		for item in startup_resources:
+			item.unsubscribe()
+
+		queue.flush()
 		probe    = DeliveryMeasurement(queue)
 		resource = a.Resource({OWNER_ID})
 		if scenario == 'local':
 			resource.subscribe(probe.receive)
 
-		assert bool(a.DataManager._resources) == (scenario == 'local')
+		assert bool(a.DataManager._resources) == (scenario == 'local'), repr(a.DataManager._resources)
 		assert o.services.Ontology._multiprocess_enabled == (scenario == 'ipc')
 
 		if implementation == 'conditional':
@@ -166,6 +176,7 @@ def measure(mode):
 		try:
 			result = {
 				'mode'    : mode,
+				'startup_resources' : startup_observed,
 				'write'   : probe.measure(memory, queue, 'write'),
 				'publish' : probe.measure(memory, queue, 'publish'),
 			}
@@ -219,7 +230,7 @@ def run(rounds):
 			if completed.returncode == 0:
 				print('CONDITIONAL_SAMPLE', index, completed.stdout.strip().splitlines()[-1], flush=True)
 			else:
-				raise RuntimeError(completed.stdout + completed.stderr)
+				raise RuntimeError(mode + ': ' + completed.stdout + completed.stderr)
 
 
 if __name__ == '__main__':

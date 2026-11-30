@@ -51,6 +51,11 @@ jobs:
           git -C o diff --exit-code 5a9034fea55ead696eeae46b3605022348f20362 -- root/services lib o.py
           git -C core rev-parse HEAD
 
+      - name: Verify runtime source and diagnostic checkout
+        run: |
+          git -C o rev-parse HEAD
+          git -C o diff --exit-code 5a9034fea55ead696eeae46b3605022348f20362 -- root/services lib o.py
+
       - name: Measure actual conditional publication
         env:
           ALMASI_PATH: ${{ env.CI_ROOT }}
