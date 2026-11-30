@@ -233,35 +233,15 @@ class ObjectReadTracking(o.base.Installer):
 		installer._install_class_enumeration_read()
 		installer._install_existence_read()
 
-	# Restore original descriptors after the last read scope closes.
-	# ----------------------------------------------------------------------
-	@classmethod
-	def _uninstall(installer):
-		for (cls, name), original in reversed(tuple(installer._saved_reads.items())):
-			if original is UNDEFINED:
-				type.__delattr__(cls, name)
-			else:
-				type.__setattr__(cls, name, original)
-
-		installer._saved_reads.clear()
-
-	# ======================================================================
-	# PUBLIC METHODS
-	# ======================================================================
-
 	# Install read interceptors once for overlapping scopes.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def install(installer, record):
+	def _install(installer, record):
 		with installer._lock:
 			if installer._active_count == 0:
 				installer._record_reads = record
 
-				try:
-					installer._install_reads()
-				except BaseException:
-					installer._uninstall()
-					raise
+				installer._install_reads()
 
 			installer._active_count += 1
 
@@ -269,9 +249,15 @@ class ObjectReadTracking(o.base.Installer):
 	# Retain the callable for reads already executing an old descriptor.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def uninstall(installer):
+	def _uninstall(installer):
 		with installer._lock:
 			installer._active_count -= 1
 
 			if installer._active_count == 0:
-				installer._uninstall()
+				for (cls, name), original in reversed(tuple(installer._saved_reads.items())):
+					if original is UNDEFINED:
+						type.__delattr__(cls, name)
+					else:
+						type.__setattr__(cls, name, original)
+
+				installer._saved_reads.clear()
