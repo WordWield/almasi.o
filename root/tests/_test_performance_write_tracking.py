@@ -23,7 +23,7 @@ class TestPerformanceWriteTracking(o.Tester):
 	# Ignore submissions only in the producer-stub measurement.
 	# ----------------------------------------------------------------------
 	@staticmethod
-	def _ignore(changes, local):
+	def _ignore(changes, is_local):
 		return None
 
 	# ======================================================================

@@ -150,7 +150,7 @@ class TestResource(o.Tester):
 					item.value = 8
 					assert received.get(timeout=5) == {item.id: a.DataManager.CHANGED}
 
-					service.submit(None, local=True)
+					service.submit(None, is_local=True)
 					assert received.get(timeout=5) == {item.id: a.DataManager.CHANGED}
 					assert resource.observed_ids == {path, item.id}
 

@@ -20,8 +20,8 @@ class TestWriteTracking(o.Tester):
 	# Record the native ID batch at the successful commit boundary.
 	# ----------------------------------------------------------------------
 	@staticmethod
-	def _record_commit(events, ids, local):
-		assert local is True
+	def _record_commit(events, ids, is_local):
+		assert is_local is True
 
 		if ids is None:
 			events.append(('change', None))
@@ -42,9 +42,9 @@ class TestWriteTracking(o.Tester):
 	# Verify that a new LMDB read can see the committed value at publication.
 	# ----------------------------------------------------------------------
 	@staticmethod
-	def _check_committed(events, memory, key, owner_id, ids, local):
+	def _check_committed(events, memory, key, owner_id, ids, is_local):
 		assert memory._write is None
-		assert ids == [owner_id] and local is True
+		assert ids == [owner_id] and is_local is True
 
 		with memory.env.begin() as tx:
 			assert memory.from_bytes(tx.get(memory._key(key))) == 17
@@ -561,7 +561,7 @@ class TestWriteTracking(o.Tester):
 				)
 
 			assert committed
-			failure.assert_called_once_with([owner_id], local=True)
+			failure.assert_called_once_with([owner_id], is_local=True)
 			assert memory._write is None
 			assert memory.get(key) == 7
 		finally:

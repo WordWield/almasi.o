@@ -1,54 +1,65 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
-Inherit the Core ChangeQueue default of 100 ms; remove O's 0.1 ms override.
-Measured master O: 98e5b3176bb59476f22d6d5d8168828f1fc0afc7
-Measured previous O (0.1 ms): b16c1e5849d9388233c27f53b9ae39c04030854e
-Measured candidate O (100 ms): 1a3c15cdb03ae336fdaa1716873ec48dabe91495
-Master Core: abc9371ee59c2cd14d24646a0142a39166c6eb9c
-Previous and candidate Core: 5f4e37db7e7596cd888d7493a7a13edfe115b961
-Almasi Loader (all): 42f45c8912ea48e07797378a94b159ad78a4bb11
+Skip a second accumulation wait for incoming IPC batches; retain one
+ordered ObjectChangeQueue worker, default 100 ms for local-first bursts.
+Measured master O: 19045e69f451fa06d68d927674531d830e051d77
+Measured candidate O: 05d9d1d67818eb76f64dd60b9f6f494975aec559
+Master Core: 5f4e37db7e7596cd888d7493a7a13edfe115b961
+Candidate Core: 7f3723d5bc85daa6e46e0e3b0a2c4f10bb1a2ab2
+Almasi Loader (both): 42f45c8912ea48e07797378a94b159ad78a4bb11
 Measured: 2026-11-30 UTC
-Run: https://github.com/WordWield/almasi.o/actions/runs/46486177770/job/142086248374
+Run: https://github.com/WordWield/almasi.o/actions/runs/46494331421/job/142115019763
 Python 3.11.14; self-hosted macOS ARM64 runner.
-Expanded graph workload; 5 rounds of 1000 operations per revision;
-rotating/reversed order, independent LMDB per process, pinned dependencies.
-Identical standard benchmark source in all three revisions.
+Expanded graph workload, 10 alternating rounds of 1000 operations per
+revision, independent LMDB per process, pinned dependencies.
+The final PR retains identical runtime sources and dependency pins;
+experimental workflow and standalone diagnostic scripts are omitted.
 
-Native operation (us)           Master        0.1 ms        100 ms    vs Master     vs 0.1 ms
-list_getitem                     0.565750      0.529291      0.546000       -3.49%        +3.16%
-list_setitem                    52.147167     69.275750     52.312500       +0.32%       -24.49%
-dict_getitem                     0.875750      0.914250      0.880250       +0.51%        -3.72%
-dict_setitem                    55.622042     75.463417     55.641583       +0.04%       -26.27%
-object_attr_get                  0.036750      0.043500      0.036667       -0.23%       -15.71%
-object_attr_set                116.771250    148.695333    116.577208       -0.17%       -21.60%
-object_create                  136.221000    171.797875    133.097958       -2.29%       -22.53%
-define                         122.455125    153.300166    127.931292       +4.47%       -16.55%
+Native operation (us)           Master    Candidate    Delta
+list_getitem                  0.537250     0.567916 +5.71%
+list_setitem                 54.673521    58.064312 +6.20%
+dict_getitem                  0.877625     0.909250 +3.60%
+dict_setitem                 58.580625    60.356959 +3.03%
+object_attr_get               0.037979     0.038312 +0.88%
+object_attr_set             125.534771   127.428666 +1.51%
+object_create               152.463521   146.646292 -3.82%
+define                      138.074334   135.567000 -1.82%
 
-Native operation medians vs master range from -3.49% to +4.47%.
-The earlier 25-39% creation and mutation regressions no longer appear.
-Class.define has the largest remaining increase (+4.47%); List.get
-and Object.create improved in this run. These are measured medians,
-not proof that small differences are statistically significant.
+List.get remains +5.7% and List.set +6.2% in this repeat, versus +14.0%
+and +2.7% in the first five-round comparison. Smaller slowdowns remain
+in Dict.get, Dict.set and Object attribute access; Object.create and
+define improve. Run-to-run variation is substantial. These observations
+do not establish the cause of the differences or prove zero regression.
 
-The separate worker-isolation experiment
-https://github.com/WordWield/almasi.o/actions/runs/46484502679/job/142080322332
-measured List.set at 54.975 us (master), 72.380 us (0.1 ms),
-54.451 us (candidate with stubbed submission), and 55.009 us (candidate
-with paused worker and real submission). This localized the previous
-List.set regression to concurrent delivery work. The 100 ms candidate
-removes the override, not delivery, tracking or remote invalidation.
-No additional filtering or subscription state is introduced.
+Separate delivery experiment (five paired rounds, same runtime code
+and dependencies, before the test-only origin keyword correction):
+https://github.com/WordWield/almasi.o/actions/runs/46492697777/job/142109219850
+Experimental revision: 58a00d6fd9fa84d890978a1d190992bfd50067a1
+The five scenarios each use 10000 commits per producer. Latency and CPU
+values below are medians in milliseconds, not worst-case guarantees.
 
-Native benchmark measures operation latency, not total time to drain
-the queue. Long-running producer/worker CPU, delivery counts, drained
-throughput, local and IPC callback latency, and read tracking overhead
-remain for the separate A/O optimization cycle. No claim that all
-background costs have been eliminated.
+Scenario                  Producer CPU before/after    Callback p50 before/after
+Idle                              54.47 / 54.59                   n/a
+Local                             54.43 / 54.33                 80.31 / 80.37
+IPC                               54.33 / 54.54                184.75 / 80.49
+Local32                           53.98 / 54.24                 80.81 / 80.82
+Bidirectional IPC (combined)     206.34 / 218.31               139.41 / 104.10
 
-Candidate correctness: Python 3.11.14, all 55 test classes / 535 methods
-passed in the same run. Final PR matrix and review remain to be verified.
-The disabled PR #18 garbage test and TODO remain unchanged.
-Earlier performance records are retained in Git history.
+IPC callback p99: 211.11 -> 107.11 ms.
+Bidirectional remote p99: 209.83 -> 204.25 ms.
+Bidirectional completion: 642 -> 537 ms; combined process CPU is
+approximately unchanged, but producer CPU median increases 5.8%.
+Relay CPU and real cached-entity invalidation cost are not isolated.
+No claim of zero performance regression. A remote-first burst may
+deliver subsequent local changes earlier; an existing local wait is
+not interrupted.
+
+All five delivery scenarios completed. The first run's native suite
+failed at an old local keyword in test_resource.py, subsequently fixed.
+The repeat's native suite passed all 55 classes / 538 methods.
+Core PR #45: native Python 3.11 and 3.13 checks and Codex review passed.
+Final O PR checks and review remain to be verified. The disabled PR #18
+garbage test and TODO are unchanged. Earlier records remain in Git.
 
 HISTORICAL NOTES (before per-commit policy)
 ----------------------------------------------------------------------
