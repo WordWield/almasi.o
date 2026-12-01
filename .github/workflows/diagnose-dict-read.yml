@@ -66,7 +66,8 @@ jobs:
 
 
 
-      - name: Test unchanged lookup bytecode and exact queue suppression
+
+      - name: Reversible two-file transplant on one checkout
         run: |
           python - <<'PY'
           import json
@@ -77,52 +78,58 @@ jobs:
 
           workspace = os.environ['GITHUB_WORKSPACE']
           temporary = os.environ['CI_ROOT']
-          revisions = ('before', 'after')
-          paths = {r: os.path.join(workspace, r, 'root/tests/_test_performance.py') for r in revisions}
-          annotations = {r: os.path.join(workspace, r, 'root/annotation.py') for r in revisions}
-          original = {r: open(path).read() for r, path in paths.items()}
-          originals = {r: open(path, 'rb').read() for r, path in annotations.items()}
-          needle = '\t\t\t\tseconds = run(*parameters)'
-          report = '\n\t\t\t\tif name == "dict_getitem":\n\t\t\t\t\timport dis\n\t\t\t\t\tprint("OPS", json.dumps({label: [(i.offset, i.opname, i.argrepr) for i in dis.get_instructions(fn, adaptive=True, show_caches=True)] for label, fn in (("trigger", run.__func__), ("dict", o.Dict.__getitem__), ("item_key", o.Dict._item_key_id), ("key", o.Dict._key_id), ("entity", type(o.services.Entity).value))}), file=sys.stderr, flush=True)'
-          modes = ('exact', 'queue_off', 'gc_off', 'drain_before_dict', 'no_timer_reset')
-          data = {}
+          root = os.path.join(workspace, 'before')
+          candidate = os.path.join(workspace, 'after')
+          annotation = os.path.join('root', 'annotation.py')
+          strict = os.path.join('root', 'base', 'strict.py')
+          target_annotation = os.path.join(root, annotation)
+          target_strict = os.path.join(root, strict)
+          runner = os.path.join(root, 'root/tests/_test_performance.py')
+          old_annotation = open(target_annotation, 'rb').read()
+          new_annotation = open(os.path.join(candidate, annotation), 'rb').read()
+          new_strict = open(os.path.join(candidate, strict), 'rb').read()
+          assert not os.path.exists(target_strict)
+          states = {
+              'master': (old_annotation, False),
+              'both': (new_annotation, True),
+              'annotation_only': (new_annotation, False),
+              'strict_only': (old_annotation, True),
+          }
+          results = {name: [] for name in states}
           try:
-              for i in range(5):
-                  for mode in modes:
-                      for revision in (revisions if i % 2 == 0 else tuple(reversed(revisions))):
-                          source = original[revision]
-                          assert source.count(needle) == 1
-                          source = source.replace(needle, needle + report)
-                          init = 'o.Timer.enabled = args.instrumented and args._profile_only'
-                          if mode == 'queue_off':
-                              source = source.replace(init, init + '\n\t\t\to.services.ObjectChangeQueue._queue.flush()\n\t\t\to.services.Memory.submit_changes = lambda *a, **k: None')
-                          elif mode == 'gc_off':
-                              source = source.replace(init, init + '\n\t\t\timport gc\n\t\t\tgc.collect()\n\t\t\tgc.disable()')
-                          elif mode == 'drain_before_dict':
-                              source = source.replace(needle, '\t\t\t\tif name == "dict_getitem":\n\t\t\t\t\to.services.ObjectChangeQueue._queue.flush()\n' + needle)
-                          elif mode == 'no_timer_reset':
-                              source = source.replace('\t\to.Timer.reset()\n', '')
-                          with open(paths[revision], 'w') as f:
-                              f.write(source)
-                          env = dict(os.environ, ALMASI_PATH=os.path.join(temporary, revision),
-                                     PYTHONHASHSEED=str(i))
-                          p = subprocess.run([sys.executable, paths[revision], '--size', '1000',
-                              '--workload', 'expanded', '--_mode', 'graph', '--_json'],
-                              cwd=os.path.join(workspace, revision), env=env, capture_output=True, text=True)
-                          if p.returncode:
-                              raise RuntimeError(mode + revision + p.stdout + p.stderr)
-                          row = json.loads(p.stdout.strip().splitlines()[-1])
-                          ops = next(json.loads(line[4:]) for line in p.stderr.splitlines() if line.startswith('OPS '))
-                          data.setdefault((mode, revision), []).append(row['dict_getitem'] * 1000)
-                          print('ROW', i, mode, revision, row['dict_getitem'] * 1000, flush=True)
-                          if mode == 'exact':
-                              print('OPS', i, revision, json.dumps(ops), flush=True)
-              for mode in modes:
-                  print('MEDIAN', mode, {r: statistics.median(data[mode,r]) for r in revisions}, flush=True)
+              for i in range(6):
+                  order = tuple(states) if i % 2 == 0 else tuple(reversed(states))
+                  for name in order:
+                      content, has_strict = states[name]
+                      with open(target_annotation, 'wb') as f:
+                          f.write(content)
+                      if has_strict:
+                          os.makedirs(os.path.dirname(target_strict), exist_ok=True)
+                          with open(target_strict, 'wb') as f:
+                              f.write(new_strict)
+                      elif os.path.exists(os.path.dirname(target_strict)):
+                          if os.path.exists(target_strict):
+                              os.unlink(target_strict)
+                          os.rmdir(os.path.dirname(target_strict))
+                      env = dict(os.environ, ALMASI_PATH=os.path.join(temporary, 'before'),
+                                 PYTHONHASHSEED=str(i), PYTHONDONTWRITEBYTECODE='1')
+                      p = subprocess.run([sys.executable, runner, '--size', '1000', '--workload',
+                          'expanded', '--_mode', 'graph', '--_json'], cwd=root,
+                          env=env, capture_output=True, text=True, check=True)
+                      row = json.loads(p.stdout.strip().splitlines()[-1])
+                      results[name].append(row)
+                      print('ROW', i, name, json.dumps(row), flush=True)
+              for op in results['master'][0]:
+                  values = {name: statistics.median(r[op] for r in rows) for name, rows in results.items()}
+                  print('MEDIAN', op, values, {name: round((v / values['master'] - 1) * 100, 2)
+                      for name, v in values.items()}, flush=True)
           finally:
-              for revision, path in paths.items():
-                  with open(path, 'w') as f:
-                      f.write(original[revision])
+              with open(target_annotation, 'wb') as f:
+                  f.write(old_annotation)
+              if os.path.exists(target_strict):
+                  os.unlink(target_strict)
+              if os.path.isdir(os.path.dirname(target_strict)):
+                  os.rmdir(os.path.dirname(target_strict))
           PY
 
       - name: Clean isolated local environment
