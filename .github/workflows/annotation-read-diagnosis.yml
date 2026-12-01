@@ -1,0 +1,156 @@
+name: O dictionary read diagnosis
+
+on:
+  push:
+    branches: [experiment/annotation-dict-read]
+  workflow_dispatch:
+
+jobs:
+  compare:
+    name: 'almasi.o: Isolate dictionary read regression'
+    runs-on: self-hosted
+    steps:
+      - name: Checkout PR
+        uses: actions/checkout@v4
+        with:
+          ref: d6e1b05c724f0cf589b62f063b79ab2aa164087d
+          path: after
+
+      - name: Checkout baseline
+        uses: actions/checkout@v4
+        with:
+          ref: 5a9034fea55ead696eeae46b3605022348f20362
+          path: before
+
+      - name: Checkout Almasi
+        uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi
+          ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
+          path: loader
+
+      - name: Checkout candidate Core
+        uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.a
+          ref: dcd5b253bdb5be1d82405f2f478559c8ffbd10b1
+          path: core
+
+      - name: Checkout baseline Core
+        uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.a
+          ref: dcd5b253bdb5be1d82405f2f478559c8ffbd10b1
+          path: baseline_core
+
+      - name: Prepare isolated local Python
+        run: |
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          python_bin="$(command -v python3.11)"
+          ci_root="$(mktemp -d "$RUNNER_TEMP/almasi-ci.XXXXXX")"
+          echo "CI_ROOT=$ci_root" >> "$GITHUB_ENV"
+          "$python_bin" -m venv "$ci_root/venv"
+          echo "$ci_root/venv/bin" >> "$GITHUB_PATH"
+          "$ci_root/venv/bin/python" --version
+
+      - name: Install dependencies
+        run: |
+          python -m pip install ./loader -r ./core/requirements.txt -r ./after/requirements.txt
+          mkdir -p "$CI_ROOT/before" "$CI_ROOT/after"
+          ln -s "$GITHUB_WORKSPACE/before" "$CI_ROOT/before/almasi.o"
+          ln -s "$GITHUB_WORKSPACE/after" "$CI_ROOT/after/almasi.o"
+          mkdir -p "$CI_ROOT/before/almasi.a" "$CI_ROOT/after/almasi.a"
+          cp -a baseline_core/a.py baseline_core/lib baseline_core/root baseline_core/plugins baseline_core/requirements.txt "$CI_ROOT/before/almasi.a/"
+          cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/after/almasi.a/"
+
+      - name: Diagnose hot read path under controlled runtime state
+        run: |
+          cat > "$CI_ROOT/probe.py" <<'PY'
+          import gc
+          import json
+          import statistics
+          import sys
+          import tempfile
+          import time
+          from types import SimpleNamespace
+          from almasi import o
+
+          scenario = sys.argv[1]
+          with tempfile.TemporaryDirectory(prefix='dict_read_diagnosis_') as directory:
+              type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+              o.start(tree_mode=False, multiprocess=False)
+              o.Timer.enabled = False
+              queue = o.services.ObjectChangeQueue._queue
+              if scenario in ('sequence', 'drained'):
+                  root = o.T.extend('APerfRun')
+                  x = o.List([1, 2, 3, 4, 5])
+                  for i in range(1000):
+                      x[i % 5]
+                  x = o.List([1, 2, 3, 4, 5])
+                  for i in range(1000):
+                      x[i % 5] = i
+              d = o.Dict({'a': 1, 'b': 2, 'c': 3, 'd': 4, 'e': 5})
+              keys = ['a', 'b', 'c', 'd', 'e']
+              if scenario != 'sequence':
+                  queue.flush()
+              if scenario == 'isolated':
+                  gc.collect()
+                  gc.disable()
+              n = 1000
+              started = time.perf_counter_ns()
+              for i in range(n):
+                  d[keys[i % 5]]
+              first = (time.perf_counter_ns() - started) / n
+              queue.flush()
+              for i in range(10000):
+                  d[keys[i % 5]]
+              results = {}
+              for name, method, args in (
+                  ('full', type(d).__getitem__, (d, 'a')),
+                  ('key', type(d)._key_id, (d, 'a')),
+                  ('item_key', type(d)._item_key_id, (d, 'a')),
+                  ('entity', o.services.Entity.value, (d.__items__[d.__key_ids__['a']],)),
+              ):
+                  samples = []
+                  for _ in range(5):
+                      started = time.perf_counter_ns()
+                      for i in range(50000):
+                          method(*args)
+                      samples.append((time.perf_counter_ns() - started) / 50000)
+                  results[name] = statistics.median(samples)
+              print(json.dumps({'first': first, **results}), flush=True)
+              o.services.Memory.env.close()
+          PY
+          python - <<'PY'
+          import json
+          import os
+          import statistics
+          import subprocess
+          import sys
+          from collections import defaultdict
+
+          root = os.environ['CI_ROOT']
+          data = defaultdict(list)
+          for i in range(7):
+              for scenario in ('sequence', 'drained', 'isolated'):
+                  for rev in (('before', 'after') if i % 2 == 0 else ('after', 'before')):
+                      env = dict(os.environ, ALMASI_PATH=os.path.join(root, rev), PYTHONHASHSEED=str(i))
+                      run = subprocess.run([sys.executable, os.path.join(root, 'probe.py'), scenario], env=env, capture_output=True, text=True)
+                      if run.returncode:
+                          raise RuntimeError(run.stderr + run.stdout)
+                      row = json.loads(run.stdout.strip().splitlines()[-1])
+                      data[scenario, rev].append(row)
+                      print(i, scenario, rev, row, flush=True)
+          for scenario in ('sequence', 'drained', 'isolated'):
+              for name in data[scenario, 'before'][0]:
+                  before = statistics.median(r[name] for r in data[scenario, 'before'])
+                  after = statistics.median(r[name] for r in data[scenario, 'after'])
+                  print(f'{scenario:10} {name:10} {before:9.2f} {after:9.2f} {(after/before-1)*100:+.2f}%', flush=True)
+          PY
+
+      - name: Clean isolated local environment
+        if: always()
+        run: |
+          if [ -n "${CI_ROOT:-}" ]; then
+            rm -rf "$CI_ROOT"
+          fi
