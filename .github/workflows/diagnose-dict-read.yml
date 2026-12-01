@@ -64,75 +64,9 @@ jobs:
 
 
 
-      - name: Compare Strict presence and adaptive bytecode
+
+      - name: Reproduce inside the original benchmark
         run: |
-          cat > "$CI_ROOT/probe.py" <<'PY'
-          import dis
-          import gc
-          import json
-          import os
-          import statistics
-          import sys
-          import tempfile
-          import time
-          import types
-          from almasi import o
-
-          def lookup(d, keys, n):
-              for i in range(n):
-                  d[keys[i % 5]]
-
-          def direct(d, keys, n):
-              method = type(d).__getitem__
-              for i in range(n):
-                  method(d, keys[i % 5])
-
-          def clone_lookup(d, keys, n):
-              method = types.FunctionType(type(d).__getitem__.__code__.replace(), type(d).__getitem__.__globals__)
-              for i in range(n):
-                  method(d, keys[i % 5])
-
-          def measure(run, d, keys, n):
-              start = time.perf_counter_ns()
-              run(d, keys, n)
-              return (time.perf_counter_ns() - start) / n
-
-          def instructions(fn):
-              return [(i.offset, i.opname, i.argrepr) for i in dis.get_instructions(fn, adaptive=True, show_caches=True)]
-
-          def main():
-              with tempfile.TemporaryDirectory() as directory:
-                  type(o).__app__ = types.SimpleNamespace(__lib_path__=directory)
-                  o.start(tree_mode=False, multiprocess=False)
-                  o.Timer.enabled = False
-                  if os.environ.get('FORCE_STRICT') == '1':
-                      print('Strict forced:', o.base.Strict, flush=True)
-                  keys = ['a', 'b', 'c', 'd', 'e']
-                  root = o.T.extend('APerfRun')
-                  x = o.List([1, 2, 3, 4, 5])
-                  for i in range(1000):
-                      x[i % 5]
-                  x = o.List([1, 2, 3, 4, 5])
-                  for i in range(1000):
-                      x[i % 5] = i
-                  d = o.Dict(dict(zip(keys, range(1, 6))))
-                  methods = {'getitem': type(d).__getitem__, 'item_key': type(d)._item_key_id,
-                             'key': type(d)._key_id, 'entity_value': type(o.services.Entity).value,
-                             'lookup': lookup, 'direct': direct}
-                  result = {'first': measure(lookup, d, keys, 1000)}
-                  states = {'first': {name: instructions(fn) for name, fn in methods.items()}}
-                  for name, fn in [('subscription', lookup), ('direct', direct), ('clone', clone_lookup)]:
-                      result[name] = statistics.median(measure(fn, d, keys, 50000) for _ in range(3))
-                  states['warm'] = {name: instructions(fn) for name, fn in methods.items()}
-                  result['strict_loaded'] = any('strict' in name.lower() and 'almasi.o' in name for name in sys.modules)
-                  result['jsonschema_loaded'] = 'jsonschema' in sys.modules
-                  result['gc'] = gc.get_count()
-                  print(json.dumps({'timings': result, 'states': states}), flush=True)
-                  o.services.Memory.env.close()
-
-          if __name__ == '__main__':
-              main()
-          PY
           python - <<'PY'
           import json
           import os
@@ -140,49 +74,60 @@ jobs:
           import subprocess
           import sys
 
-          root = os.path.join(os.environ['GITHUB_WORKSPACE'], 'after')
+          workspace = os.environ['GITHUB_WORKSPACE']
           temporary = os.environ['CI_ROOT']
-          ann = os.path.join(root, 'root', 'annotation.py')
-          strict = os.path.join(root, 'root', 'base', 'strict.py')
-          old = os.path.join(os.environ['GITHUB_WORKSPACE'], 'before', 'root', 'annotation.py')
-          original = open(ann, 'rb').read()
-          old_text = open(old, 'rb').read()
-          strict_text = open(strict, 'rb').read()
-          variants = [('new_with_strict', original, True, False),
-                      ('new_without_strict', original, False, False),
-                      ('old_with_strict', old_text, True, False),
-                      ('old_without_strict', old_text, False, False),
-                      ('new_forced_strict', original, True, True)]
-          data = {name: [] for name, *_ in variants}
+          revisions = ('before', 'after')
+          paths = {r: os.path.join(workspace, r, 'root/tests/_test_performance.py') for r in revisions}
+          original = {r: open(path).read() for r, path in paths.items()}
+          needle = '\t\tstarted = time.perf_counter_ns()\n\n\t\tfor i in range(n):\n\t\t\tx[keys[i % 5]]\n\n\t\treturn (time.perf_counter_ns() - started) / 1e9'
+          replacement = "\t\tmode = os.environ.get('O_DIAG', 'trace')\n\t\tqueue = o.services.ObjectChangeQueue._queue\n\t\tif mode == 'drain':\n\t\t\tqueue.flush()\n\t\tif mode == 'no_gc':\n\t\t\tgc.disable()\n\t\tif mode == 'no_queue':\n\t\t\tqueue.flush()\n\t\tcount_before = gc.get_count()\n\t\tstats_before = gc.get_stats()\n\t\tthread_started = time.thread_time_ns()\n\t\tstarted = time.perf_counter_ns()\n\n\t\tfor i in range(n):\n\t\t\tx[keys[i % 5]]\n\n\t\telapsed = time.perf_counter_ns() - started\n\t\tthread_elapsed = time.thread_time_ns() - thread_started\n\t\tstats_after = gc.get_stats()\n\t\tfirst = {'wall': elapsed / n, 'cpu': thread_elapsed / n,\n\t\t\t'gc': [b['collections'] - a['collections'] for a, b in zip(stats_before, stats_after)],\n\t\t\t'count': count_before}\n\t\tmore = []\n\t\tfor j in range(5):\n\t\t\tthread_started = time.thread_time_ns()\n\t\t\tstarted = time.perf_counter_ns()\n\t\t\tfor i in range(n):\n\t\t\t\tx[keys[i % 5]]\n\t\t\tmore.append([(time.perf_counter_ns() - started) / n, (time.thread_time_ns() - thread_started) / n])\n\t\tqueue.flush()\n\t\tdrained = []\n\t\tfor j in range(3):\n\t\t\tstarted = time.perf_counter_ns()\n\t\t\tfor i in range(n):\n\t\t\t\tx[keys[i % 5]]\n\t\t\tdrained.append((time.perf_counter_ns() - started) / n)\n\t\tstarted = time.perf_counter_ns()\n\t\tfor i in range(n * 30):\n\t\t\tx[keys[i % 5]]\n\t\tlong = (time.perf_counter_ns() - started) / (n * 30)\n\t\tmethod = type(x).__getitem__\n\t\tstarted = time.perf_counter_ns()\n\t\tfor i in range(n * 30):\n\t\t\tmethod(x, keys[i % 5])\n\t\tdirect = (time.perf_counter_ns() - started) / (n * 30)\n\t\tif mode == 'no_gc':\n\t\t\tgc.enable()\n\t\tprint('TRACE', json.dumps({'first': first, 'more': more, 'drained': drained,\n\t\t\t'long': long, 'direct': direct}), file=sys.stderr, flush=True)\n\t\treturn elapsed / 1e9"
+          assert all(src.count(needle) == 1 for src in original.values())
+          variants = ('control', 'trace', 'drain', 'no_gc', 'no_queue', 'dict_first')
+          data = {}
           try:
-              for i in range(6):
-                  for name, annotation, present, forced in (variants if i % 2 == 0 else reversed(variants)):
-                      with open(ann, 'wb') as f:
-                          f.write(annotation)
-                      if present:
-                          with open(strict, 'wb') as f:
-                              f.write(strict_text)
-                      elif os.path.exists(strict):
-                          os.unlink(strict)
-                      env = dict(os.environ, ALMASI_PATH=os.path.join(temporary, 'after'),
-                                 PYTHONHASHSEED=str(i), PYTHONDONTWRITEBYTECODE='1', FORCE_STRICT=str(int(forced)))
-                      p = subprocess.run([sys.executable, os.path.join(temporary, 'probe.py')], env=env, cwd=root, capture_output=True, text=True)
-                      if p.returncode:
-                          raise RuntimeError(name + p.stdout + p.stderr)
-                      row = json.loads(p.stdout.strip().splitlines()[-1])
-                      data[name].append(row)
-                      print(i, name, row['timings'], flush=True)
-              for name, rows in data.items():
-                  print('MEDIAN', name, {k: round(statistics.median(r['timings'][k] for r in rows), 2)
-                                        for k in ('first', 'subscription', 'direct', 'clone')}, flush=True)
-              for name, rows in data.items():
-                  for phase, methods in rows[0]['states'].items():
-                      print('BYTECODE', name, phase, json.dumps(methods), flush=True)
+              for round_index in range(5):
+                  for variant in variants:
+                      for revision in (revisions if round_index % 2 == 0 else tuple(reversed(revisions))):
+                          source = original[revision]
+                          if variant != 'control':
+                              source = source.replace('import argparse', 'import gc\nimport argparse', 1)
+                              source = source.replace(needle, replacement, 1)
+                          if variant == 'no_queue':
+                              # Disable submissions only in this isolated non-multiprocess diagnostic.
+                              source = source.replace('o.Timer.enabled = args.instrumented and args._profile_only',
+                                  'o.Timer.enabled = args.instrumented and args._profile_only\n\t\t\to.services.ObjectChangeQueue.submit = lambda *a, **k: None')
+                          if variant == 'dict_first':
+                              source = source.replace('for name, run, parameters in cases:',
+                                  "for name, run, parameters in sorted(cases, key=lambda case: case[0] != 'dict_getitem'):")
+                          with open(paths[revision], 'w') as f:
+                              f.write(source)
+                          env = dict(os.environ, ALMASI_PATH=os.path.join(temporary, revision),
+                                     PYTHONHASHSEED=str(round_index), PYTHONDONTWRITEBYTECODE='1', O_DIAG=variant)
+                          proc = subprocess.run([sys.executable, paths[revision], '--size', '1000',
+                              '--workload', 'expanded', '--_mode', 'graph', '--_json'],
+                              cwd=os.path.join(workspace, revision), env=env, capture_output=True, text=True)
+                          if proc.returncode:
+                              raise RuntimeError(variant + ' ' + revision + '\n' + proc.stdout + proc.stderr)
+                          row = json.loads(proc.stdout.strip().splitlines()[-1])
+                          trace = next((json.loads(line[6:]) for line in proc.stderr.splitlines() if line.startswith('TRACE ')), {})
+                          data.setdefault((variant, revision), []).append((row, trace))
+                          print('ROW', round_index, variant, revision, json.dumps({'standard': row, 'trace': trace}), flush=True)
+              for variant in variants:
+                  for revision in revisions:
+                      rows = data[variant, revision]
+                      result = {'standard': statistics.median(r[0]['dict_getitem'] * 1000 for r in rows)}
+                      if variant != 'control':
+                          for name in ('wall', 'cpu'):
+                              result[name] = statistics.median(r[1]['first'][name] for r in rows)
+                          for name in ('long', 'direct'):
+                              result[name] = statistics.median(r[1][name] for r in rows)
+                          result['repeated'] = statistics.median(v[0] for r in rows for v in r[1]['more'])
+                          result['drained'] = statistics.median(v for r in rows for v in r[1]['drained'])
+                      print('MEDIAN', variant, revision, json.dumps(result), flush=True)
           finally:
-              with open(ann, 'wb') as f:
-                  f.write(original)
-              with open(strict, 'wb') as f:
-                  f.write(strict_text)
+              for revision, path in paths.items():
+                  with open(path, 'w') as f:
+                      f.write(original[revision])
           PY
 
       - name: Clean isolated local environment
