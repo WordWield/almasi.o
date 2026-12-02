@@ -111,3 +111,51 @@ class TestStrictResults(o.Tester):
 				assert True
 			else:
 				assert False
+
+	# Preserve compatible O inputs and validate data before any necessary cast.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_ontology_inputs(cls):
+		probe = o.tests.StrictProbe()
+
+		for name, value in (
+			('number', o.Int(42)),
+			('numbers', o.tests.StrictProbe.__get_method_signature__('numbers')['output']['type']([1, 2])),
+			('person', o.tests.StrictProbe.__get_method_signature__('person')['output']['type'](name='Ada'))
+		):
+			field = probe.__get_method_signature__(name)['output']
+
+			with a.services.Tracker.track_writes() as changes:
+				assert probe.__to_o__(field, value) is value
+
+			assert not changes.observed_ids
+
+		field = probe.__get_method_signature__('person')['output']
+		value = o.Dict({'name': 'Ada'})
+
+		for data in (value, {'name': 'Ada'}):
+			converted = probe.__to_o__(field, data)
+			assert isinstance(converted, field['type'])
+			assert converted.to_data() == {'name': 'Ada'}
+
+		for invalid in (o.Dict({}), o.Dict({'name': 42}), o.Dict({'name': 'Ada', 'extra': 1})):
+			with a.services.Tracker.track_writes() as changes:
+				try:
+					probe.__to_o__(field, invalid)
+				except ValidationError:
+					assert True
+				else:
+					assert False
+
+			assert not changes.observed_ids
+
+		field = probe.__get_method_signature__('number')['output']
+		assert probe.__to_o__(field, 42).to_data() == 42
+
+		for invalid in ('42', o.Str('42')):
+			try:
+				probe.__to_o__(field, invalid)
+			except ValidationError:
+				assert True
+			else:
+				assert False

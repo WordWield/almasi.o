@@ -32,12 +32,12 @@ class Strict(a.base.Strict):
 
 		return value
 
-	# Validate external data before constructing an O entity.
+	# Validate input data without reconstructing an already compatible O entity.
 	# ----------------------------------------------------------------------
 	def __to_o__(self, field, value):
 		data_type = field['type']
-		value     = self.__validate__(field, value)
-		result    = o.services.Entity.cast(data_type, value)
+		self.__validate__(field, value.to_data() if isinstance(value, o.T) else value)
+		result = o.services.Entity.cast(data_type, value)
 
 		return self._check_type(result, data_type)
 

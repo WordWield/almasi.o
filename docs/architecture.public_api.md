@@ -207,6 +207,13 @@ See [architecture.tracker.md](architecture.tracker.md) for read instrumentation 
 A public method on `o.base.Strict` declares a concrete O type (or `None`
 for a no-result method). Inputs remain checked O values on ordinary Python
 calls; external inputs are validated before conversion by `__to_o__`.
+This hook accepts native JSON-compatible data or an existing O entity.
+For an O entity, its JSON representation is validated before casting the
+original entity through Entity.cast. A compatible entity retains its identity;
+other valid representations are cast using the existing O conversion rules.
+The hook does not copy or retain a compatible entity: its existing disk ownership
+and lifetime remain unchanged. JSON validation still materializes its data;
+no new O entity is constructed when the type already matches.
 
 A method may return either an instance of the declared O type (including
 a compatible subtype), or ordinary JSON-compatible Python data that
