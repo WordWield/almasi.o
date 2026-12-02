@@ -48,3 +48,21 @@ other = o.List([child])
 
 Changing topology mode after database creation is unsupported in
 either direction. To use another mode, create a separate database.
+
+## Read a parent
+
+`instance.parent` is a read-only property on `o.T` instances. In tree mode it
+returns the immediate persistent holding object, or `None` for a detached
+object or the root `o.V`. In graph mode it raises `ValueError` because a unique
+parent is not defined. It reads the existing persisted relationship, not a
+cached or independently stored field. Retrieve an instance with `o.services.Entity.get(id)`
+when only its numeric identity is known.
+
+```python
+from almasi import o
+
+o.start(tree_mode=True)
+child = o.T()
+o.V.example = o.Dict({'what': child})
+assert o.services.Entity.get(child.id).parent is o.V.example
+```
