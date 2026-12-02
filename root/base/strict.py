@@ -9,8 +9,6 @@
 # Delegates: Method checks to Core, data validation and conversion to O.
 # ==============================================================================
 
-from jsonschema import Draft202012Validator
-
 from almasi import a, o
 
 
@@ -20,13 +18,11 @@ class Strict(a.base.Strict):
 	# FRAMEWORK METHODS
 	# ======================================================================
 
-	# Delegate native data validation to the declared O type.
+	# Check native data against the prepared method contract.
 	# ----------------------------------------------------------------------
 	@staticmethod
 	def __validate__(field, value):
-		data_type = o.Null if field['type'] is type(None) else field['type']
-
-		return data_type.validate(value)
+		return o.JsonSchema.validate(field['jsonschema'], value)
 
 	# Validate input data without reconstructing an already compatible O entity.
 	# ----------------------------------------------------------------------
@@ -87,8 +83,6 @@ class Strict(a.base.Strict):
 		is_data_type = isinstance(data_type, type) and issubclass(data_type, o.T) and data_type is not o.T
 
 		if is_data_type:
-			schema = data_type.to_json_schema()
-			Draft202012Validator.check_schema(schema)
-			field['jsonschema'] = schema
+			field['jsonschema'] = data_type.to_json_schema()
 		else:
 			raise TypeError(f'Expected a concrete O type, got {data_type!r}')

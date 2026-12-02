@@ -11,12 +11,26 @@
 
 import asyncio
 
-from jsonschema import Draft202012Validator, ValidationError
-
 from almasi import a, o
 
 
 class TestController(o.Tester):
+
+	# ======================================================================
+	# PRIVATE METHODS
+	# ======================================================================
+
+	# Determine whether the native validator accepts a test value.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _is_valid(schema, value):
+		try:
+			o.JsonSchema.validate(schema, value)
+			result = True
+		except TypeError:
+			result = False
+
+		return result
 
 	# ======================================================================
 	# PUBLIC METHODS
@@ -58,7 +72,7 @@ class TestController(o.Tester):
 		):
 			try:
 				probe.__arguments_to_o__('identify', invalid)
-			except ValidationError:
+			except TypeError:
 				assert True
 			else:
 				assert False, invalid
@@ -80,14 +94,12 @@ class TestController(o.Tester):
 		assert schema['inputs']['required'] == ['person', 'age']
 		assert schema['output'] == probe.__get_method_signature__('identify')['output']['jsonschema']
 
-		validator = Draft202012Validator(schema['inputs'])
-		Draft202012Validator.check_schema(schema['inputs'])
-		assert validator.is_valid({'person': {'name': 'Ada'}, 'age': 42})
-		assert not validator.is_valid({'person': {'name': 'Ada'}})
-		assert not validator.is_valid({'person': {'name': 'Ada'}, 'age': 42, 'extra': True})
-		assert not validator.is_valid({'person': {}, 'age': 42})
-		assert Draft202012Validator(empty['inputs']).is_valid({})
-		assert not Draft202012Validator(empty['inputs']).is_valid({'extra': True})
+		assert cls._is_valid(schema['inputs'], {'person': {'name': 'Ada'}, 'age': 42})
+		assert not cls._is_valid(schema['inputs'], {'person': {'name': 'Ada'}})
+		assert not cls._is_valid(schema['inputs'], {'person': {'name': 'Ada'}, 'age': 42, 'extra': True})
+		assert not cls._is_valid(schema['inputs'], {'person': {}, 'age': 42})
+		assert cls._is_valid(empty['inputs'], {})
+		assert not cls._is_valid(empty['inputs'], {'extra': True})
 		assert empty['output'] == {'type': 'null'}
 
 	# Invoke only selected operations and preserve typed result identity.

@@ -11,8 +11,6 @@
 
 import asyncio
 
-from jsonschema import Draft202012Validator, ValidationError
-
 from almasi import a, o
 
 
@@ -58,14 +56,14 @@ class TestStrictResults(o.Tester):
 		probe = o.tests.StrictProbe()
 
 		for name, value, error in (
-			('number', '42', ValidationError),
-			('number', True, ValidationError),
+			('number', '42', TypeError),
+			('number', True, TypeError),
 			('number', float('nan'), ValueError),
 			('number', object(), TypeError),
-			('numbers', [1, '2'], ValidationError),
-			('person', {}, ValidationError),
-			('person', {'name': 'Ada', 'extra': 1}, ValidationError),
-			('command', 1, ValidationError)
+			('numbers', [1, '2'], TypeError),
+			('person', {}, TypeError),
+			('person', {'name': 'Ada', 'extra': 1}, TypeError),
+			('command', 1, TypeError)
 		):
 			probe._result = value
 			field         = probe.__get_method_signature__(name)['output']
@@ -82,7 +80,7 @@ class TestStrictResults(o.Tester):
 
 		try:
 			asyncio.run(probe.text())
-		except ValidationError:
+		except TypeError:
 			assert True
 		else:
 			assert False
@@ -142,7 +140,7 @@ class TestStrictResults(o.Tester):
 			with a.services.Tracker.track_writes() as changes:
 				try:
 					probe.__to_o__(field, invalid)
-				except ValidationError:
+				except TypeError:
 					assert True
 				else:
 					assert False
@@ -155,7 +153,7 @@ class TestStrictResults(o.Tester):
 		for invalid in ('42', o.Str('42')):
 			try:
 				probe.__to_o__(field, invalid)
-			except ValidationError:
+			except TypeError:
 				assert True
 			else:
 				assert False

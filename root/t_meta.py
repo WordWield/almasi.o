@@ -5,11 +5,7 @@
 # ==============================================================================
 
 import hashlib
-import json
 import re
-
-from jsonschema  import Draft202012Validator
-from referencing import Registry
 
 import almasi
 
@@ -633,10 +629,7 @@ class TMeta(type(o.TReloadableModule)):
 		cls,
 		value  # Native data to validate against the declared type.
 	):
-		json.dumps(value, allow_nan=False)
-		Draft202012Validator(cls.to_json_schema(), registry=Registry()).validate(value)
-
-		return value
+		return o.JsonSchema.validate(cls.to_json_schema(), value)
 
 	# Export strict JSON schema
 	# ----------------------------------------------------------------------

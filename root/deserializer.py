@@ -4,8 +4,6 @@
 # Reconstruct ontology entities from serialized specifications.
 # ==============================================================================
 
-import json, jsonschema
-
 from almasi import o
 UNDEFINED = o.Undefined
 SCHEMA    = o.json.SerializerSchema
@@ -137,5 +135,5 @@ class Deserializer(o.Module):
 	# ----------------------------------------------------------------------
 	@classmethod
 	def deserialize(cls, spec):
-		jsonschema.validate(spec, SCHEMA)
+		o.JsonSchema.validate(SCHEMA, spec)
 		return Deserializer(spec).instance

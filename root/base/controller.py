@@ -11,8 +11,6 @@
 
 from inspect import getdoc, iscoroutinefunction, ismethod
 
-from jsonschema import ValidationError
-
 from almasi import a, o
 
 
@@ -94,7 +92,7 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 				for name, field in inputs.items()
 			}
 		else:
-			raise ValidationError('Unexpected or missing arguments')
+			raise TypeError('Unexpected or missing arguments')
 
 		return result
 
