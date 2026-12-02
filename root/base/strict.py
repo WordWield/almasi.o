@@ -62,7 +62,9 @@ class Strict(a.base.Strict):
 	# Prepare the JSON contract before publishing the checked method.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def _decorate_method(cls, method, signature):
+	def _prepare_signature(cls, signature):
+		signature = super()._prepare_signature(signature)
+
 		for field in signature['inputs'].values():
 			cls._prepare_schema(field)
 
@@ -73,7 +75,7 @@ class Strict(a.base.Strict):
 		else:
 			cls._prepare_schema(output)
 
-		return super()._decorate_method(method, signature)
+		return signature
 
 	# Derive and check the schema of a concrete O type once.
 	# ----------------------------------------------------------------------

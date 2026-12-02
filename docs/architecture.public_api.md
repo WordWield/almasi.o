@@ -222,6 +222,13 @@ Deserializer uses the same validator before reconstructing entities.
 
 ## Strict result representation
 
+Core prepares the checked signature through `_prepare_signature(signature)`
+before wrapping a method. The hook returns the prepared signature; Core's
+default returns it unchanged. O extends this hook to attach JSON schemas to
+concrete input and output types, allowing None only as a result. Core alone
+owns method decoration and checked invocation.
+
+
 A public method on `o.base.Strict` declares a concrete O type (or `None`
 for a no-result method). Inputs remain checked O values on ordinary Python
 calls; external inputs are validated before conversion by `__to_o__`.
