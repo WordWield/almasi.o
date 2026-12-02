@@ -5,14 +5,11 @@
 # Extend checked Python methods with a fixed JSON contract for O values.
 #
 # RESPONSIBILITY BOUNDARIES:
-# Owns: Schema preparation and validation of external values.
-# Delegates: Method contracts to Core, schemas and conversion to O.
+# Owns: Checked method contracts and external value preparation.
+# Delegates: Method checks to Core, data validation and conversion to O.
 # ==============================================================================
 
-import json
-
-from jsonschema  import Draft202012Validator
-from referencing import Registry
+from jsonschema import Draft202012Validator
 
 from almasi import a, o
 
@@ -23,14 +20,13 @@ class Strict(a.base.Strict):
 	# FRAMEWORK METHODS
 	# ======================================================================
 
-	# Validate JSON against the schema prepared for the declared value.
+	# Delegate native data validation to the declared O type.
 	# ----------------------------------------------------------------------
 	@staticmethod
 	def __validate__(field, value):
-		json.dumps(value, allow_nan=False)
-		Draft202012Validator(field['jsonschema'], registry=Registry()).validate(value)
+		data_type = o.Null if field['type'] is type(None) else field['type']
 
-		return value
+		return data_type.validate(value)
 
 	# Validate input data without reconstructing an already compatible O entity.
 	# ----------------------------------------------------------------------

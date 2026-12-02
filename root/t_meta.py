@@ -5,7 +5,11 @@
 # ==============================================================================
 
 import hashlib
+import json
 import re
+
+from jsonschema  import Draft202012Validator
+from referencing import Registry
 
 import almasi
 
@@ -622,6 +626,17 @@ class TMeta(type(o.TReloadableModule)):
 				stack.extend(o.services.Entity.get(key_id) for key_id in instance.__items__)
 
 		return False
+
+	# Check external data against this type without constructing an O entity.
+	# ----------------------------------------------------------------------
+	def validate(
+		cls,
+		value  # Native data to validate against the declared type.
+	):
+		json.dumps(value, allow_nan=False)
+		Draft202012Validator(cls.to_json_schema(), registry=Registry()).validate(value)
+
+		return value
 
 	# Export strict JSON schema
 	# ----------------------------------------------------------------------

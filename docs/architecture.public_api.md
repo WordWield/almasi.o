@@ -202,6 +202,21 @@ Tracker read interceptors remain **temporary**. Outside active read scopes origi
 
 See [architecture.tracker.md](architecture.tracker.md) for read instrumentation and [architecture.sync.md](architecture.sync.md) for post-commit write notifications, worker lifetime and subscriber behavior.
 
+## Native data validation
+
+`SomeOType.validate(value)` checks native JSON-compatible data against the
+concrete O type's current JSON Schema and returns the original value unchanged.
+It does not cast, construct an O entity, or write data to the ontology.
+Invalid data raises `jsonschema.ValidationError`; non-serializable data
+raises TypeError and non-finite numbers raise ValueError. The type must
+support JSON Schema export. For example, `o.Int.validate(42)` returns 42,
+while `o.Int.validate('42')` raises a validation error.
+
+Strict delegates native data validation to this method, using `o.Null` for
+a declared None result. Prepared method schemas remain available for
+declaration checking and API descriptions. Validation obtains the current
+type schema rather than reusing the method's prepared schema.
+
 ## Strict result representation
 
 A public method on `o.base.Strict` declares a concrete O type (or `None`
