@@ -57,6 +57,7 @@ class MemoryBatch:
 			self.failed = True
 
 		if self.ctx is not None and self.depth == 0:
+			memory    = self.memory
 			aborted   = self.failed
 			committed = False
 			ids       = self.ids
@@ -72,12 +73,12 @@ class MemoryBatch:
 					for zone in self.zones:
 						zone.cache.clear()
 
-				transactions = self.memory._transactions
+				transactions = memory._transactions.__dict__
 
 				if self.write:
-					transactions.write = None
+					transactions['write'] = None
 				else:
-					transactions.read = None
+					transactions['read'] = None
 
 				self.ids    = None
 				self.failed = False
@@ -88,7 +89,7 @@ class MemoryBatch:
 
 			if committed and self.write and (ids is None or ids):
 				try:
-					self.memory.submit_changes(ids, is_local=True)
+					memory.submit_changes(ids, is_local=True)
 				except Exception as error:
 					raise RuntimeError('LMDB committed; ObjectChangeQueue submission failed') from error
 
@@ -126,7 +127,8 @@ class MemoryBatch:
 	# ----------------------------------------------------------------------
 	def set(self, key, value, owner_id):
 		try:
-			self.tx.put(self.memory._key(key), self.memory.to_bytes(value))
+			memory = self.memory
+			self.tx.put(memory._key(key), memory.to_bytes(value))
 
 			self._notify(owner_id)
 		except Exception:
@@ -171,11 +173,12 @@ class MemoryBatch:
 	# Resolve stored value
 	# ----------------------------------------------------------------------
 	def get(self, key, default=UNDEFINED):
-		value = default
-		data  = self.tx.get(self.memory._key(key))
+		memory = self.memory
+		value  = default
+		data   = self.tx.get(memory._key(key))
 
 		if data is not None:
-			value = self.memory.from_bytes(data)
+			value = memory.from_bytes(data)
 
 		return value
 
@@ -209,8 +212,9 @@ class MemoryBatch:
 	# Iterate stored items by prefix
 	# ----------------------------------------------------------------------
 	def items(self, prefix=''):
+		decode = self.memory.from_bytes
 		for key, value_bytes in self._pairs(prefix):
-			yield key, self.memory.from_bytes(value_bytes)
+			yield key, decode(value_bytes)
 
 	# Iterate stored keys by prefix
 	# ----------------------------------------------------------------------
@@ -389,12 +393,12 @@ class Memory(o.Singleton):
 	def read(
 		self
 	):
-		transactions = self._transactions
-		batch        = getattr(transactions, 'read', None)
+		transactions = self._transactions.__dict__
+		batch        = transactions.get('read')
 
 		if batch is None:
-			batch             = MemoryBatch(self, False)
-			transactions.read = batch
+			batch                = MemoryBatch(self, False)
+			transactions['read'] = batch
 
 		return batch
 	
@@ -403,12 +407,12 @@ class Memory(o.Singleton):
 	def write(
 		self
 	):
-		transactions = self._transactions
-		batch        = getattr(transactions, 'write', None)
+		transactions = self._transactions.__dict__
+		batch        = transactions.get('write')
 
 		if batch is None:
-			batch              = MemoryBatch(self, True)
-			transactions.write = batch
+			batch                 = MemoryBatch(self, True)
+			transactions['write'] = batch
 
 		return batch
 
@@ -440,7 +444,7 @@ class Memory(o.Singleton):
 	# Resolve the current transaction's value, including pending writes.
 	# ----------------------------------------------------------------------
 	def get(self, key, default=UNDEFINED):
-		batch = getattr(self._transactions, 'write', None)
+		batch = self._transactions.__dict__.get('write')
 
 		if batch is not None and batch.tx is not None:
 			value = batch.get(key, default)
@@ -453,7 +457,7 @@ class Memory(o.Singleton):
 	# Check existence against pending writes before committed storage.
 	# ----------------------------------------------------------------------
 	def has(self, key):
-		batch = getattr(self._transactions, 'write', None)
+		batch = self._transactions.__dict__.get('write')
 
 		if batch is not None and batch.tx is not None:
 			result = batch.has(key)
@@ -466,7 +470,7 @@ class Memory(o.Singleton):
 	# Iterate stored items with read-your-writes consistency.
 	# ----------------------------------------------------------------------
 	def items(self, prefix=''):
-		batch = getattr(self._transactions, 'write', None)
+		batch = self._transactions.__dict__.get('write')
 
 		if batch is not None and batch.tx is not None:
 			yield from batch.items(prefix)
@@ -477,7 +481,7 @@ class Memory(o.Singleton):
 	# Iterate stored keys with read-your-writes consistency.
 	# ----------------------------------------------------------------------
 	def keys(self, prefix=''):
-		batch = getattr(self._transactions, 'write', None)
+		batch = self._transactions.__dict__.get('write')
 
 		if batch is not None and batch.tx is not None:
 			yield from batch.keys(prefix)
