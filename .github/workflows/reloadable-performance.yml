@@ -3,11 +3,12 @@ name: O performance
 on:
   pull_request:
     branches: [master, split-inner-outer-changes]
+    types: [opened, reopened, synchronize]
   workflow_dispatch:
 
 jobs:
   compare:
-    if: ${{ false }}
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.number != 31
     name: 'almasi.o: Standard master comparison'
     runs-on: self-hosted
     steps:
@@ -21,12 +22,6 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha || 'master' }}
           path: before
-
-      - name: Checkout first thread-local candidate
-        uses: actions/checkout@v4
-        with:
-          ref: 02ce4f9ffe7117cf02c2fe7199ce659c14db3d9f
-          path: initial
 
       - name: Checkout Almasi
         uses: actions/checkout@v4
@@ -62,14 +57,12 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install ./loader -r ./core/requirements.txt -r ./after/requirements.txt
-          mkdir -p "$CI_ROOT/before" "$CI_ROOT/initial" "$CI_ROOT/after"
+          mkdir -p "$CI_ROOT/before" "$CI_ROOT/after"
           ln -s "$GITHUB_WORKSPACE/before" "$CI_ROOT/before/almasi.o"
           ln -s "$GITHUB_WORKSPACE/after" "$CI_ROOT/after/almasi.o"
-          ln -s "$GITHUB_WORKSPACE/initial" "$CI_ROOT/initial/almasi.o"
-          mkdir -p "$CI_ROOT/before/almasi.a" "$CI_ROOT/initial/almasi.a" "$CI_ROOT/after/almasi.a"
+          mkdir -p "$CI_ROOT/before/almasi.a" "$CI_ROOT/after/almasi.a"
           cp -a baseline_core/a.py baseline_core/lib baseline_core/root baseline_core/plugins baseline_core/requirements.txt "$CI_ROOT/before/almasi.a/"
           cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/after/almasi.a/"
-          cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/initial/almasi.a/"
 
       - name: Benchmark the actual baseline and candidate
         run: |
@@ -82,14 +75,11 @@ jobs:
 
           workspace = os.environ['GITHUB_WORKSPACE']
           temporary = os.environ['CI_ROOT']
-          revisions = ('before', 'initial', 'after')
+          revisions = ('before', 'after')
           samples = {revision: [] for revision in revisions}
 
-          for round_index in range(6):
-              offset = round_index % len(revisions)
-              order = revisions[offset:] + revisions[:offset]
-              if round_index >= len(revisions):
-                  order = tuple(reversed(order))
+          for round_index in range(5):
+              order = tuple(revisions) if round_index % 2 == 0 else tuple(reversed(revisions))
 
               for revision in order:
                   root = os.path.join(workspace, revision)
@@ -111,75 +101,19 @@ jobs:
           assert 'define' in operations, 'Declaration workload missing'
           assert operations == list(samples['after'][0]), 'Benchmark cases differ'
 
-          rows = ['| Operation | Master (us/op) | Initial | Optimized | Delta vs master |', '|---|---:|---:|---:|---:|']
+          rows = ['| Operation | Before (us/op) | After (us/op) | Delta |', '|---|---:|---:|---:|']
 
           for operation in operations:
-              before, initial, after = (statistics.median(run[operation] for run in samples[revision]) for revision in revisions)
+              before = statistics.median(run[operation] for run in samples['before'])
+              after  = statistics.median(run[operation] for run in samples['after'])
               delta  = (after / before - 1) * 100
-              rows.append(f'| {operation} | {before:.6f} | {initial:.6f} | {after:.6f} | {delta:+.2f}% |')
+              rows.append(f'| {operation} | {before:.3f} | {after:.3f} | {delta:+.1f}% |')
 
           report = '\n'.join(rows)
           print(report, flush=True)
 
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
               stream.write(report + '\n')
-          PY
-
-      - name: Measure transaction hot paths
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          import statistics
-          import subprocess
-          import sys
-
-          probe = '''
-          import json
-          import tempfile
-          import timeit
-          from types import SimpleNamespace
-
-          from almasi import o
-
-          with tempfile.TemporaryDirectory() as directory:
-              type(o).__app__ = SimpleNamespace(__lib_path__=directory)
-              o.start(tree_mode=False)
-              memory = o.services.Memory
-              memory.set('probe', 1, [])
-              count = 30000
-              results = {}
-              try:
-                  results['memory_get'] = timeit.timeit("memory.get('probe')", globals=globals(), number=count) * 1e6 / count
-                  results['memory_set'] = timeit.timeit("memory.set('probe', 1, [])", globals=globals(), number=count) * 1e6 / count
-                  with memory.read():
-                      results['nested_read'] = timeit.timeit("with memory.read(): memory.get('probe')", globals=globals(), number=count) * 1e6 / count
-                  with memory.write():
-                      results['nested_write'] = timeit.timeit("with memory.write(): memory.set('probe', 1, [])", globals=globals(), number=count) * 1e6 / count
-                      results['read_in_write'] = timeit.timeit("memory.get('probe')", globals=globals(), number=count) * 1e6 / count
-                  print(json.dumps(results), flush=True)
-              finally:
-                  memory.env.close()
-          '''
-          revisions = ('before', 'initial', 'after')
-          samples = {revision: [] for revision in revisions}
-          for round_index in range(6):
-              offset = round_index % len(revisions)
-              order = revisions[offset:] + revisions[:offset]
-              if round_index >= len(revisions):
-                  order = tuple(reversed(order))
-              for revision in order:
-                  env = {**os.environ, 'ALMASI_PATH': os.path.join(os.environ['CI_ROOT'], revision)}
-                  result = subprocess.run([sys.executable, '-c', probe], env=env, capture_output=True, text=True)
-                  if result.returncode:
-                      raise RuntimeError(result.stdout + result.stderr)
-                  values = json.loads(result.stdout.strip().splitlines()[-1])
-                  samples[revision].append(values)
-                  print(round_index, revision, values, flush=True)
-
-          for key in samples['before'][0]:
-              before, initial, after = (statistics.median(run[key] for run in samples[revision]) for revision in revisions)
-              print(f'| {key} | {before:.6f} | {initial:.6f} | {after:.6f} | {(after / before - 1) * 100:+.2f}% |', flush=True)
           PY
 
       - name: Clean isolated local environment
