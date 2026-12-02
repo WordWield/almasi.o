@@ -55,3 +55,12 @@ class StrictProbe(o.base.Strict):
 		self
 	) -> None:
 		return self._result
+
+	# Supply a declaration with several named inputs for external invocation.
+	# ----------------------------------------------------------------------
+	def identify(
+		self,
+		person: Person,  # Person whose name is returned.
+		age   : o.Int    # Age included in the input contract.
+	) -> Person:
+		return person

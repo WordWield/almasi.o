@@ -159,3 +159,44 @@ class TestStrictResults(o.Tester):
 				assert True
 			else:
 				assert False
+
+	# Convert complete named argument sets without reconstructing matching entities.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_arguments_to_o(
+		cls
+	):
+		probe       = o.tests.StrictProbe()
+		person_type = probe.__get_method_signature__('identify')['inputs']['person']['type']
+		person      = person_type(name='Ada')
+		age         = o.Int(42)
+
+		with a.services.Tracker.track_writes() as changes:
+			arguments = probe.__arguments_to_o__('identify', {'person': person, 'age': age})
+			assert type(arguments) is dict
+			assert arguments['person'] is person
+			assert arguments['age'] is age
+			assert probe.identify(**arguments) is person
+
+		assert not changes.observed_ids
+
+		arguments = probe.__arguments_to_o__('identify', {'age': 42, 'person': {'name': 'Ada'}})
+		assert isinstance(arguments['person'], person_type)
+		assert isinstance(arguments['age'], o.Int)
+		assert arguments['age'].to_data() == 42
+		assert probe.identify(**arguments).to_data() == {'name': 'Ada'}
+		assert probe.__arguments_to_o__('number', {}) == {}
+
+		for invalid in (
+			{},
+			{'person': person},
+			{'person': person, 'age': age, 'extra': 1},
+			{'person': person, 'age': '42'},
+			{'person': {}, 'age': age}
+		):
+			try:
+				probe.__arguments_to_o__('identify', invalid)
+			except ValidationError:
+				assert True
+			else:
+				assert False, invalid

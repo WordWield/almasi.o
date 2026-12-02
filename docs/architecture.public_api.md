@@ -215,6 +215,16 @@ The hook does not copy or retain a compatible entity: its existing disk ownershi
 and lifetime remain unchanged. JSON validation still materializes its data;
 no new O entity is constructed when the type already matches.
 
+The framework hook `__arguments_to_o__(method_name, arguments)` resolves
+the named method's prepared signature and returns a native Python dictionary
+of parameter names to converted O values, ready for `method(**arguments)`.
+The supplied dictionary must contain exactly the declared input names,
+including any declared defaults (no default filling or variadic expansion).
+Missing or extra names raise `jsonschema.ValidationError` before conversion.
+Each value is validated and converted by `__to_o__`, preserving compatible
+O identity. The hook does not invoke the method or grant permission to call it;
+the controller owns exposure and the supported signature profile.
+
 A method may return either an instance of the declared O type (including
 a compatible subtype), or ordinary JSON-compatible Python data that
 satisfies that type's JSON Schema. Ordinary calls preserve the returned

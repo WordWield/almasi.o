@@ -11,7 +11,7 @@
 
 import json
 
-from jsonschema  import Draft202012Validator
+from jsonschema  import Draft202012Validator, ValidationError
 from referencing import Registry
 
 from almasi import a, o
@@ -40,6 +40,25 @@ class Strict(a.base.Strict):
 		result = o.services.Entity.cast(data_type, value)
 
 		return self._check_type(result, data_type)
+
+	# Convert external arguments to the declared O types of a method.
+	# ----------------------------------------------------------------------
+	def __arguments_to_o__(
+		self,
+		method_name: str,  # Name of the declared method.
+		arguments  : dict  # Argument values by parameter name.
+	) -> dict:
+		inputs = self.__get_method_signature__(method_name)['inputs']
+
+		if inputs.keys() == arguments.keys():
+			result = {
+				name: self.__to_o__(field, arguments[name])
+				for name, field in inputs.items()
+			}
+		else:
+			raise ValidationError('Unexpected or missing arguments')
+
+		return result
 
 	# Check ordinary calls without constructing temporary O results.
 	# ----------------------------------------------------------------------
