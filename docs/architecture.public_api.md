@@ -299,7 +299,8 @@ value conversion.
   By default these are public application instance methods declared by Controller
   subclasses, including inherited application methods. Framework and private
   methods are excluded. Exposed operations must be asynchronous and accept only
-  required named parameters; invalid declarations raise TypeError.
+  required named parameters; invalid declarations raise TypeError when the
+  controller subclass is created, before operation discovery or invocation.
 - `__get_api__()` returns a dictionary keyed by operation name, with name,
   description, inputs and output per operation.
 - `await __invoke__(method_name, arguments)` resolves only exposed operations,
@@ -309,7 +310,9 @@ value conversion.
 - `__get_method_schema__` and `__arguments_to_o__` belong to Controller, not
   Strict. These describe and prepare an operation, not individual values.
 
-Transport specializations may override operation selection, using the common
-`_validate_operation(method)` implementation for the selected methods.
+Transport specializations may override operation selection. All public method
+declarations of controller subclasses must satisfy the common signature profile;
+`_is_valid_method(method, signature)` is the declaration predicate, evaluated
+when the subclass is created.
 Protocol envelopes, serialization, resource subscriptions and routing remain
 the transport's responsibility.

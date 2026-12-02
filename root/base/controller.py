@@ -9,7 +9,7 @@
 # Delegates: Type validation and individual value conversion to Strict.
 # ==============================================================================
 
-from inspect import getdoc, iscoroutinefunction, ismethod
+from inspect import getdoc, iscoroutinefunction, isfunction
 
 from almasi import a, o
 
@@ -19,6 +19,25 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 	# ======================================================================
 	# FRAMEWORK METHODS
 	# ======================================================================
+
+	# Reject invalid operation declarations before preparing their checked contracts.
+	# ----------------------------------------------------------------------
+	def __init_subclass__(
+		cls,
+		**kwargs  # Class creation options.
+	):
+		invalid = [
+			name
+			for name, declaration in vars(cls).items()
+			if not name.startswith('_')
+			and (isfunction(declaration) or isinstance(declaration, (classmethod, staticmethod)))
+			and not cls._is_valid_method(declaration, cls.__get_method_signature__(name))
+		]
+
+		if not invalid:
+			super().__init_subclass__(**kwargs)
+		else:
+			raise TypeError('Invalid controller declaration: ' + ', '.join(invalid))
 
 	# Discover the public application operations available to external callers.
 	# ----------------------------------------------------------------------
@@ -30,7 +49,6 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 			owner       = next(base for base in type(self).__mro__ if method_name in vars(base))
 
 			if issubclass(owner, Controller) and owner is not Controller:
-				self._validate_operation(method)
 				operations[method_name] = method
 
 		return operations
@@ -100,15 +118,14 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 	# PRIVATE METHODS
 	# ======================================================================
 
-	# Enforce the required named async signature of an exposed operation.
+	# Determine whether a declaration satisfies the external operation contract.
 	# ----------------------------------------------------------------------
-	def _validate_operation(self, method):
-		signature = self.__get_method_signature__(method.__name__)
-		is_input  = all(
+	@staticmethod
+	def _is_valid_method(method, signature):
+		is_input = all(
 			'default' not in field and field.get('kind') in (None, 'keyword_only')
 			for field in signature['inputs'].values()
 		)
-		is_method = ismethod(method) and method.__self__ is self and iscoroutinefunction(method)
+		is_method = isfunction(method) and iscoroutinefunction(method)
 
-		if not (is_input and is_method):
-			raise TypeError('Invalid controller declaration: ' + method.__name__)
+		return is_input and is_method

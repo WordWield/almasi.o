@@ -32,6 +32,18 @@ class TestController(o.Tester):
 
 		return result
 
+	# Supply a synchronous declaration that cannot be exposed by a controller.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _synchronous(self) -> o.Int:
+		return 42
+
+	# Supply an optional argument that cannot be exposed by a controller.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	async def _defaulted(self, value: o.Int = None) -> o.Int:
+		return value
+
 	# ======================================================================
 	# PUBLIC METHODS
 	# ======================================================================
@@ -124,22 +136,15 @@ class TestController(o.Tester):
 			else:
 				assert False, name
 
-	# Reject operations that do not satisfy the external signature profile.
+	# Reject invalid operation declarations before constructing a controller.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def test_invalid_operations(cls):
-		class Synchronous(o.base.Controller):
-			def number(self) -> o.Int:
-				return 42
-
-		class Defaulted(o.base.Controller):
-			async def number(self, value: o.Int = None) -> o.Int:
-				return value
-
-		for controller in (Synchronous(), Defaulted()):
+		for method in (cls._synchronous, cls._defaulted):
 			try:
-				controller.__list_operations__()
-			except TypeError:
-				assert True
+				class Invalid(o.base.Controller):
+					number = method
+			except TypeError as error:
+				assert 'Invalid controller declaration: number' in str(error)
 			else:
 				assert False
