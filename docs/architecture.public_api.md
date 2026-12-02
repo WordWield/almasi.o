@@ -215,7 +215,7 @@ The hook does not copy or retain a compatible entity: its existing disk ownershi
 and lifetime remain unchanged. JSON validation still materializes its data;
 no new O entity is constructed when the type already matches.
 
-The framework hook `__arguments_to_o__(method_name, arguments)` resolves
+The Controller framework hook `__arguments_to_o__(method_name, arguments)` resolves
 the named method's prepared signature and returns a native Python dictionary
 of parameter names to converted O values, ready for `method(**arguments)`.
 The supplied dictionary must contain exactly the declared input names,
@@ -255,10 +255,36 @@ JSON Schema object for required named types, sharing definitions and
 references across fields. It reads type declarations without creating O
 classes or instances. An empty mapping describes an empty object.
 
-On a checked instance, `__get_method_schema__(method_name)` returns a native
+On an `o.base.Controller` instance, `__get_method_schema__(method_name)` returns a native
 dictionary with `description` (method docstring or empty string), `inputs`
 (the closed schema of all declared named arguments) and `output` (the
 prepared schema of the direct result, including null for None). All names
 are required, matching `__arguments_to_o__`; the hook does not fill defaults
 or expand variadic arguments. Controllers remain responsible for restricting
 the supported signature profile and packaging the transport result.
+
+## External controllers
+
+`o.base.Controller` inherits `a.ReloadableSingleton` and `o.base.Strict`.
+Its source-backed instances retain singleton identity and the native reload
+lifecycle. Strict remains responsible for ordinary checked calls and individual
+value conversion.
+
+- `__list_operations__()` returns a dictionary of exposed names to bound methods.
+  By default these are public application instance methods declared by Controller
+  subclasses, including inherited application methods. Framework and private
+  methods are excluded. Exposed operations must be asynchronous and accept only
+  required named parameters; invalid declarations raise TypeError.
+- `__get_api__()` returns a dictionary keyed by operation name, with name,
+  description, inputs and output per operation.
+- `await __invoke__(method_name, arguments)` resolves only exposed operations,
+  converts the exact named argument mapping and returns the ordinary checked
+  result unchanged. Unknown operations raise AttributeError; invalid arguments
+  raise the existing validation errors.
+- `__get_method_schema__` and `__arguments_to_o__` belong to Controller, not
+  Strict. These describe and prepare an operation, not individual values.
+
+Transport specializations may override operation selection, using the common
+`_validate_operation(method)` implementation for the selected methods.
+Protocol envelopes, serialization, resource subscriptions and routing remain
+the transport's responsibility.
