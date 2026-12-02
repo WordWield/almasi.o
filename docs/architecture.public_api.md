@@ -169,8 +169,10 @@ and `Memory` does not infer ownership by parsing LMDB keys. Deleting a
 missing key or an empty prefix does not notify. These methods are
 **internal**, not the public application object API.
 
-Nested write scopes share one transaction; an inner failure poisons the
-outer transaction even if caught. Rollbacks restore tracked Zone caches
+Nested write scopes in the same thread share one transaction; an inner failure
+poisons the outer transaction even if caught. Independent threads own independent
+read snapshots and write batches; LMDB serializes writers. Do not transfer a batch
+between threads or suspend a transaction scope across an await. Rollbacks restore tracked Zone caches
 and internal Memory reads during an open write see staged changes. If
 post-commit queue submission fails, LMDB **has committed** and O raises
 `RuntimeError('LMDB committed; ObjectChangeQueue submission failed')`.

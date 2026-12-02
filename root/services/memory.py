@@ -2,9 +2,15 @@
 # MEMORY SERVICE
 # ==============================================================================
 # Record changed owner IDs during writes; confirm after LMDB commits.
+#
+# RESPONSIBILITY BOUNDARIES:
+# Owns: One LMDB environment and thread-local nested transaction batches.
+# Delegates: Committed change delivery to ObjectChangeQueue.
 # ==============================================================================
 
 import os
+from threading import local
+
 import lmdb
 import msgpack
 
@@ -66,10 +72,12 @@ class MemoryBatch:
 					for zone in self.zones:
 						zone.cache.clear()
 
+				transactions = self.memory._transactions
+
 				if self.write:
-					self.memory._write = None
+					transactions.write = None
 				else:
-					self.memory._read = None
+					transactions.read = None
 
 				self.ids    = None
 				self.failed = False
@@ -372,24 +380,37 @@ class Memory(o.Singleton):
 			sync     = sync,
 		)
 
-		self._read          = None
-		self._write         = None
+		self._transactions  = local()
 		self.root_id        = o.String.hash('o.T', 15)
 		self.submit_changes = o.services.ObjectChangeQueue.submit
 
-	# Open read batch
+	# Reuse the read batch of this thread or create its next transaction.
 	# ----------------------------------------------------------------------
-	def read(self):
-		if self._read is None:
-			self._read = MemoryBatch(self, False)
-		return self._read
+	def read(
+		self
+	):
+		transactions = self._transactions
+		batch        = getattr(transactions, 'read', None)
+
+		if batch is None:
+			batch             = MemoryBatch(self, False)
+			transactions.read = batch
+
+		return batch
 	
-	# Open write batch
+	# Reuse only this thread's write batch; LMDB serializes independent writers.
 	# ----------------------------------------------------------------------
-	def write(self):
-		if self._write is None:
-			self._write = MemoryBatch(self, True)
-		return self._write
+	def write(
+		self
+	):
+		transactions = self._transactions
+		batch        = getattr(transactions, 'write', None)
+
+		if batch is None:
+			batch              = MemoryBatch(self, True)
+			transactions.write = batch
+
+		return batch
 
 	# Get memory zone
 	# ----------------------------------------------------------------------
@@ -419,7 +440,7 @@ class Memory(o.Singleton):
 	# Resolve the current transaction's value, including pending writes.
 	# ----------------------------------------------------------------------
 	def get(self, key, default=UNDEFINED):
-		batch = self._write
+		batch = getattr(self._transactions, 'write', None)
 
 		if batch is not None and batch.tx is not None:
 			value = batch.get(key, default)
@@ -432,7 +453,7 @@ class Memory(o.Singleton):
 	# Check existence against pending writes before committed storage.
 	# ----------------------------------------------------------------------
 	def has(self, key):
-		batch = self._write
+		batch = getattr(self._transactions, 'write', None)
 
 		if batch is not None and batch.tx is not None:
 			result = batch.has(key)
@@ -445,7 +466,7 @@ class Memory(o.Singleton):
 	# Iterate stored items with read-your-writes consistency.
 	# ----------------------------------------------------------------------
 	def items(self, prefix=''):
-		batch = self._write
+		batch = getattr(self._transactions, 'write', None)
 
 		if batch is not None and batch.tx is not None:
 			yield from batch.items(prefix)
@@ -456,7 +477,7 @@ class Memory(o.Singleton):
 	# Iterate stored keys with read-your-writes consistency.
 	# ----------------------------------------------------------------------
 	def keys(self, prefix=''):
-		batch = self._write
+		batch = getattr(self._transactions, 'write', None)
 
 		if batch is not None and batch.tx is not None:
 			yield from batch.keys(prefix)

@@ -14,7 +14,10 @@ The former Sync/Changes service, O Tracker and Computed resource are removed.
 | Core Tracker | Collect scoped identities, not cached computed values |
 
 Memory.submit_changes is bound to ObjectChangeQueue.submit outside write
-tracking. Nested writes share the outer transaction. Rollback discards
+tracking. Nested writes share the outer transaction within one thread.
+Each thread owns its read and write batches; other threads see committed LMDB
+snapshots rather than staged writes. Transaction scopes must remain synchronous
+and in their owning thread; do not suspend a scope across an await. Rollback discards
 notifications and clears tracked Zone caches. A post-commit submission failure
 raises RuntimeError('LMDB committed; ObjectChangeQueue submission failed');
 the database has already committed.

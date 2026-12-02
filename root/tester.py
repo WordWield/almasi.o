@@ -1,6 +1,7 @@
 import os
 import shutil
 import tempfile
+from threading import local
 
 import lmdb
 from almasi import o
@@ -68,8 +69,7 @@ def _switch_store(cls, data_dir):
 	memory.path   = path
 	memory.size   = o.MEMORY_SIZE
 	memory.env    = lmdb.open(path, create=True, lock=True, map_size=memory.size, max_dbs=1, subdir=True)
-	memory._read  = None
-	memory._write = None
+	memory._transactions = local()
 
 	for entity in o.services.Cache.entities.values():
 		if '__zone__' in entity.__dict__:
