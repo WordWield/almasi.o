@@ -7,6 +7,7 @@
 import os
 import shutil
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 from almasi import o
 UNDEFINED = o.Undefined
@@ -323,6 +324,75 @@ class TestMemory(o.Tester):
 			assert post_zone.get('title.default') == 'Post'
 			assert memory.get('o.T.User._.title.default') == 'User'
 			assert memory.get('o.T.Post._.title.default') == 'Post'
+		finally:
+			cls._restore_memory(state)
+
+	# Read only committed data when a different thread owns pending writes.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _read_snapshot(memory, key):
+		return (
+			memory.get(key),
+			memory.has(key + '.pending'),
+			list(memory.items(key)),
+			list(memory.keys(key))
+		)
+
+	# Preserve read-your-writes without exposing pending writes to another thread.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_thread_write_isolation(
+		cls
+	):
+		state = cls._patch_memory()
+
+		try:
+			memory = state['memory']
+			key    = 'thread-isolation'
+			memory.set(key, 1, [])
+
+			with ThreadPoolExecutor(max_workers=1) as pool:
+				with memory.write() as outer:
+					outer.set(key, 2, [])
+					outer.set(key + '.pending', 3, [])
+					assert cls._read_snapshot(memory, key) == (2, True, [(key, 2), (key + '.pending', 3)], [key, key + '.pending'])
+
+					snapshot = pool.submit(cls._read_snapshot, memory, key).result(timeout=5)
+					assert snapshot == (1, False, [(key, 1)], [key])
+
+					with memory.write() as inner:
+						assert inner is outer
+
+				snapshot = pool.submit(cls._read_snapshot, memory, key).result(timeout=5)
+				assert snapshot == (2, True, [(key, 2), (key + '.pending', 3)], [key, key + '.pending'])
+		finally:
+			cls._restore_memory(state)
+
+	# Give readers independent snapshots even while another read scope remains open.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_thread_read_isolation(
+		cls
+	):
+		state = cls._patch_memory()
+
+		try:
+			memory = state['memory']
+			key    = 'thread-read'
+			memory.set(key, 1, [])
+
+			with ThreadPoolExecutor(max_workers=1) as pool:
+				with memory.read() as outer:
+					assert outer.get(key) == 1
+
+					with memory.read() as inner:
+						assert inner is outer
+
+					pool.submit(memory.set, key, 2, []).result(timeout=5)
+					assert pool.submit(memory.get, key).result(timeout=5) == 2
+					assert memory.get(key) == 1
+
+				assert memory.get(key) == 2
 		finally:
 			cls._restore_memory(state)
 

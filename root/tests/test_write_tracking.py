@@ -43,7 +43,7 @@ class TestWriteTracking(o.Tester):
 	# ----------------------------------------------------------------------
 	@staticmethod
 	def _check_committed(events, memory, key, owner_id, ids, is_local):
-		assert memory._write is None
+		assert getattr(memory._transactions, 'write', None) is None
 		assert ids == [owner_id] and is_local is True
 
 		with memory.env.begin() as tx:
@@ -562,7 +562,7 @@ class TestWriteTracking(o.Tester):
 
 			assert committed
 			failure.assert_called_once_with([owner_id], is_local=True)
-			assert memory._write is None
+			assert getattr(memory._transactions, 'write', None) is None
 			assert memory.get(key) == 7
 		finally:
 			o.services.Memory.submit_changes = o.services.ObjectChangeQueue.submit
