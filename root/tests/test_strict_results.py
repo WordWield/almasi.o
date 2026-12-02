@@ -1,0 +1,113 @@
+# ==============================================================================
+# TEST STRICT RESULTS
+# ==============================================================================
+# PURPOSE:
+# Verify native results without losing O identity or schema enforcement.
+#
+# RESPONSIBILITY BOUNDARIES:
+# Owns: Checked call, serialization and no-write assertions.
+# Delegates: Validation and persistence to the actual runtime.
+# ==============================================================================
+
+import asyncio
+
+from jsonschema import ValidationError
+
+from almasi import a, o
+
+
+class TestStrictResults(o.Tester):
+
+	# ======================================================================
+	# PUBLIC METHODS
+	# ======================================================================
+
+	# Return native values unchanged without constructing persistent entities.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_native_results(
+		cls
+	):
+		probe = o.tests.StrictProbe
+
+		for name, value in (
+			('number', 42),
+			('numbers', [1, 2]),
+			('person', {'name': 'Ada'}),
+			('command', None)
+		):
+			probe._result = value
+			method        = getattr(probe, name)
+			field         = probe.__get_method_signature__(name)['output']
+
+			with a.services.Tracker.track_writes() as changes:
+				assert method() is value
+				assert probe.__from_o__(field, value) is value
+
+			assert not changes.observed_ids
+
+		probe._result = 'stdout'
+		assert asyncio.run(probe.text()) == 'stdout'
+
+	# Reject malformed raw results at both checked and serialization boundaries.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_invalid_results(
+		cls
+	):
+		probe = o.tests.StrictProbe
+
+		for name, value, error in (
+			('number', '42', ValidationError),
+			('number', True, ValidationError),
+			('number', float('nan'), ValueError),
+			('number', object(), TypeError),
+			('numbers', [1, '2'], ValidationError),
+			('person', {}, ValidationError),
+			('person', {'name': 'Ada', 'extra': 1}, ValidationError),
+			('command', 1, ValidationError)
+		):
+			probe._result = value
+			field         = probe.__get_method_signature__(name)['output']
+
+			for method, args in ((getattr(probe, name), ()), (probe.__from_o__, (field, value))):
+				try:
+					method(*args)
+				except error:
+					assert True
+				else:
+					assert False, (name, value)
+
+		probe._result = 1
+
+		try:
+			asyncio.run(probe.text())
+		except ValidationError:
+			assert True
+		else:
+			assert False
+
+	# Keep real O objects and reject a different O type even if JSON is compatible.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_ontology_results(
+		cls
+	):
+		probe = o.tests.StrictProbe
+		field = probe.__get_method_signature__('number')['output']
+		value = o.Int(42)
+
+		probe._result = value
+		assert probe.number() is value
+		assert probe.__from_o__(field, value) == 42
+
+		value         = o.Float(42.0)
+		probe._result = value
+
+		for method, args in ((probe.number, ()), (probe.__from_o__, (field, value))):
+			try:
+				method(*args)
+			except TypeError:
+				assert True
+			else:
+				assert False

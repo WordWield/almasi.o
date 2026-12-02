@@ -201,3 +201,32 @@ Relevant tests and benchmarks:
 Tracker read interceptors remain **temporary**. Outside active read scopes original Python descriptors must be restored. Committed write notifications are independent of Tracker scopes. A new feature must be verified for both read dependencies and committed write-owner coverage before claiming reactive correctness.
 
 See [architecture.tracker.md](architecture.tracker.md) for read instrumentation and [architecture.sync.md](architecture.sync.md) for post-commit write notifications, worker lifetime and subscriber behavior.
+
+## Strict result representation
+
+A public method on `o.base.Strict` declares a concrete O type (or `None`
+for a no-result method). Inputs remain checked O values on ordinary Python
+calls; external inputs are validated before conversion by `__to_o__`.
+
+A method may return either an instance of the declared O type (including
+a compatible subtype), or ordinary JSON-compatible Python data that
+satisfies that type's JSON Schema. Ordinary calls preserve the returned
+representation: native values are validated without constructing an O
+entity, and O values retain their identity and undergo the existing type
+check. The transport hook `__from_o__(field, value)` additionally serializes
+O values and validates their external representation; native values are
+validated directly. No output coercion or default filling is performed.
+
+```python
+from almasi import o
+
+class Report(o.base.Strict):
+
+	def count(self) -> o.Int:
+		return 42
+```
+
+A string such as `'42'` violates the integer schema and raises
+`jsonschema.ValidationError`. Non-JSON-serializable values raise
+`TypeError`; non-finite numbers raise `ValueError`. An incompatible O
+instance raises `TypeError` even if its serialized data would fit the schema.

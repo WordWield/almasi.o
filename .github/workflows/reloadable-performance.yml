@@ -8,7 +8,7 @@ on:
 
 jobs:
   compare:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.number != 31
+    if: github.event_name == 'workflow_dispatch' || github.head_ref != 'strict-native-results'
     name: 'almasi.o: Standard master comparison'
     runs-on: self-hosted
     steps:

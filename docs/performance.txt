@@ -1,5 +1,8 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
+Strict native-result revision: owner explicitly waived a new benchmark.
+The measurements below are historical and do not cover Strict results.
+
 Isolate LMDB transactions by thread; optimize the transaction hot path.
 Measured candidate O: 8fab79742e4f707c6d78ddd2eb4bd897164bed23
 Baseline O: 9e84a94666aadeb92dedc08ad342966540b52582
