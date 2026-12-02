@@ -28,7 +28,7 @@ class TestStrictResults(o.Tester):
 	def test_native_results(
 		cls
 	):
-		probe = o.tests.StrictProbe
+		probe = o.tests.StrictProbe()
 
 		for name, value in (
 			('number', 42),
@@ -55,7 +55,7 @@ class TestStrictResults(o.Tester):
 	def test_invalid_results(
 		cls
 	):
-		probe = o.tests.StrictProbe
+		probe = o.tests.StrictProbe()
 
 		for name, value, error in (
 			('number', '42', ValidationError),
@@ -93,7 +93,7 @@ class TestStrictResults(o.Tester):
 	def test_ontology_results(
 		cls
 	):
-		probe = o.tests.StrictProbe
+		probe = o.tests.StrictProbe()
 		field = probe.__get_method_signature__('number')['output']
 		value = o.Int(42)
 
