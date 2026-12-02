@@ -10,6 +10,7 @@
 # ==============================================================================
 
 import json
+from inspect import getdoc
 
 from jsonschema  import Draft202012Validator, ValidationError
 from referencing import Registry
@@ -40,6 +41,23 @@ class Strict(a.base.Strict):
 		result = o.services.Entity.cast(data_type, value)
 
 		return self._check_type(result, data_type)
+
+	# Describe a method's named inputs and direct result independently of transport.
+	# ----------------------------------------------------------------------
+	def __get_method_schema__(
+		self,
+		method_name: str  # Name of the declared checked method.
+	) -> dict:
+		signature = self.__get_method_signature__(method_name)
+
+		return {
+			'description' : getdoc(getattr(self, method_name)) or '',
+			'inputs'      : o.JsonSchema.from_fields({
+				name: field['type']
+				for name, field in signature['inputs'].items()
+			}),
+			'output'      : signature['output']['jsonschema']
+		}
 
 	# Convert external arguments to the declared O types of a method.
 	# ----------------------------------------------------------------------

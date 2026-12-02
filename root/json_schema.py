@@ -136,10 +136,16 @@ class JsonSchema(o.Module):
 				if is_required:
 					required.append(name)
 
+		return cls._build_object(properties, required)
+
+	# Assemble a closed object schema from its properties and required names.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _build_object(properties, required):
 		schema = {
 			'type'                 : 'object',
 			'properties'           : properties,
-			'additionalProperties' : False,
+			'additionalProperties' : False
 		}
 
 		if required:
@@ -239,5 +245,25 @@ class JsonSchema(o.Module):
 				schema = {**schema, '$defs' : defs}
 		else:
 			raise TypeError('`o.T` has no single JSON schema')
+
+		return schema
+
+	# Describe a fixed set of named O types without creating an ontology class.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def from_fields(
+		cls,
+		fields: dict  # Required field names and their concrete O types.
+	) -> dict:
+		defs       = {}
+		properties = {
+			name: cls._get_annotation_schema(data_type, defs, ())
+			for name, data_type in fields.items()
+		}
+
+		schema = cls._build_object(properties, list(fields))
+
+		if defs:
+			schema['$defs'] = defs
 
 		return schema

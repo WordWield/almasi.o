@@ -1,42 +1,32 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
-Strict native-result revision: owner explicitly waived a new benchmark.
-The measurements below are historical and do not cover Strict results.
-
-Isolate LMDB transactions by thread; optimize the transaction hot path.
-Measured candidate O: 8fab79742e4f707c6d78ddd2eb4bd897164bed23
-Baseline O: 9e84a94666aadeb92dedc08ad342966540b52582
-Initial thread-local O: 02ce4f9ffe7117cf02c2fe7199ce659c14db3d9f
-Core (all): 118a357f2f83d9b8aa5fd178e82feaaee35135dd
-Almasi Loader (all): 42f45c8912ea48e07797378a94b159ad78a4bb11
+Named field and method JSON schemas.
+Measured candidate O: c25aeb325708576a66a31dab32b3cf65c57f6caf
+Tested merge tree: 377eda49458b5b257d4322a01c453bb0d6d9d047
+Baseline O: 12733de77c31e9710343e621c499e911a1dc7356
+Core (both): 118a357f2f83d9b8aa5fd178e82feaaee35135dd
+Almasi Loader (both): 42f45c8912ea48e07797378a94b159ad78a4bb11
 Measured: 2026-12-02 UTC
-Run: https://github.com/WordWield/almasi.o/actions/runs/46787924671/job/143142603225
+Run: https://github.com/WordWield/almasi.o/actions/runs/46916594031/job/143586169664
 Python 3.11.14; self-hosted macOS runner.
-Expanded graph workload, six alternating rounds of 1000 operations per
-revision; Memory probe: six rounds of 30000 iterations per revision.
-Medians in microseconds per iteration; lower is faster.
+Expanded graph workload, five alternating rounds of 1000 operations per revision.
+Medians in microseconds per iteration; lower is better.
 
-| Operation | Master | Initial | Optimized | Delta vs master |
-| list_getitem | 0.575459 | 0.608375 | 0.578625 | +0.55% |
-| list_setitem | 54.531083 | 56.752187 | 53.657375 | -1.60% |
-| dict_getitem | 0.906021 | 0.886958 | 0.868771 | -4.11% |
-| dict_setitem | 56.690188 | 60.123374 | 57.164146 | +0.84% |
-| object_attr_get | 0.036937 | 0.037208 | 0.036563 | -1.01% |
-| object_attr_set | 123.593395 | 127.351938 | 124.133167 | +0.44% |
-| object_create | 148.078229 | 141.764166 | 139.767291 | -5.61% |
-| define | 132.863250 | 134.547396 | 132.810563 | -0.04% |
-| memory_get | 1.995234 | 2.002965 | 1.952951 | -2.12% |
-| memory_set | 4.963127 | 5.069874 | 5.038397 | +1.52% |
-| nested_read | 1.075666 | 1.165212 | 1.165845 | +8.38% |
-| nested_write | 1.343694 | 1.384803 | 1.400192 | +4.20% |
-| read_in_write | 0.489631 | 0.517931 | 0.512376 | +4.65% |
+| Operation | Before (us/op) | After (us/op) | Delta |
+|---|---:|---:|---:|
+| list_getitem | 0.596 | 0.600 | +0.7% |
+| list_setitem | 54.463 | 54.526 | +0.1% |
+| dict_getitem | 0.875 | 0.869 | -0.8% |
+| dict_setitem | 57.655 | 57.248 | -0.7% |
+| object_attr_get | 0.037 | 0.037 | +0.3% |
+| object_attr_set | 119.856 | 120.558 | +0.6% |
+| object_create | 137.470 | 137.023 | -0.3% |
+| define | 132.311 | 132.870 | +0.4% |
 
-Standard O operations have at most 0.84% median regression in this run.
-Nested read/write have 8.38%/4.20% overhead; read-in-write has 4.65%.
-These are measured medians, not a bound on all workloads.
-The final revision adds a regression test and this measured record without
-changing the measured production code or dependencies. The owner explicitly
-requested no additional performance run for the test-only revision.
+All eight standard graph operations are within 0.8% of baseline.
+This run does not include a separate Memory microbenchmark or a direct
+method-schema generation benchmark. The final documentation amendment
+does not change the measured runtime code, tests, or dependency revisions.
 
 HISTORICAL NOTES (before per-commit policy)
 ----------------------------------------------------------------------

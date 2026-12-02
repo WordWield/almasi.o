@@ -14,7 +14,7 @@ import runpy
 
 from jsonschema import Draft202012Validator
 
-from almasi import o
+from almasi import a, o
 
 
 class TestJsonSchema(o.Tester):
@@ -391,6 +391,39 @@ class TestJsonSchema(o.Tester):
 				o.JsonSchema._get_annotation_schema(str | int | None, {}, ())
 				== legacy._get_annotation_schema(str | int | None, {}, ())
 			)
+		finally:
+			cls._restore_runtime(state)
+
+	# Reuse one definition across named fields without creating ontology entities.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_named_fields(
+		cls
+	):
+		state = cls._patch_runtime()
+
+		try:
+			root_name = os.path.basename(state['root'])
+			Child     = o.T.extend(f'JsonSchemaFieldsChild_{root_name}', name=str)
+
+			Child.next = o.F(Child, default=None)
+
+			with a.services.Tracker.track_writes() as changes:
+				schema = o.JsonSchema.from_fields({'first': Child, 'second': Child, 'age': o.Int})
+
+			assert not changes.observed_ids
+			assert schema['required'] == ['first', 'second', 'age']
+			assert list(schema['$defs']) == [Child.__proto__]
+			assert schema['properties']['first'] == schema['properties']['second']
+			Draft202012Validator.check_schema(schema)
+
+			validator = Draft202012Validator(schema)
+			value     = {'first': {'name': 'Ada', 'next': {'name': 'Grace'}}, 'second': {'name': 'Lin'}, 'age': 42}
+
+			assert validator.is_valid(value)
+			assert not validator.is_valid({**value, 'age': '42'})
+			assert not validator.is_valid({**value, 'second': {}})
+			assert not validator.is_valid({**value, 'extra': True})
 		finally:
 			cls._restore_runtime(state)
 
