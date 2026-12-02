@@ -290,15 +290,13 @@ the supported signature profile and packaging the transport result.
 
 ## Method classification
 
-Reflection provides `__is_method__(declaration)`,
-`__is_public_method__(name, declaration)` and
-`__is_private_method__(name, declaration)` as boolean predicates on raw
-class attributes (for example, entries in `vars(cls)`). Ordinary functions
-and function-backed classmethod/staticmethod declarations count as methods.
-Public names do not begin with `_`; private names do, including framework
-methods. Non-method attributes satisfy neither visibility predicate.
-The predicates do not bind or invoke descriptors. Strict and Controller
-use the same classification.
+Reflection provides `__is_method__(name)`, `__is_public_method__(name)`
+and `__is_private_method__(name)` as boolean predicates on string attribute
+names. Method signatures always contain the raw `declaration` alongside
+`inputs` and `output`. These three mandatory fields describe the method
+contract, not its transport representation. See Core's
+architecture.reflection.md for the full contract. Strict and Controller
+share this classification.
 
 ## External controllers
 
@@ -324,7 +322,7 @@ value conversion.
 
 Transport specializations may override operation selection. All public method
 declarations of controller subclasses must satisfy the common signature profile;
-`_is_valid_method(method, signature)` is the declaration predicate, evaluated
+`_is_valid_method(signature)` is the declaration predicate, evaluated
 when the subclass is created.
 Protocol envelopes, serialization, resource subscriptions and routing remain
 the transport's responsibility.

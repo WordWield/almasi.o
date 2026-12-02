@@ -28,9 +28,9 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 	):
 		invalid = [
 			name
-			for name, declaration in vars(cls).items()
-			if cls.__is_public_method__(name, declaration)
-			and not cls._is_valid_method(declaration, cls.__get_method_signature__(name))
+			for name in vars(cls)
+			if cls.__is_public_method__(name)
+			and not cls._is_valid_method(cls.__get_method_signature__(name))
 		]
 
 		if not invalid:
@@ -120,7 +120,8 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 	# Determine whether a declaration satisfies the external operation contract.
 	# ----------------------------------------------------------------------
 	@staticmethod
-	def _is_valid_method(method, signature):
+	def _is_valid_method(signature):
+		method   = signature['declaration']
 		is_input = all(
 			'default' not in field and field.get('kind') in (None, 'keyword_only')
 			for field in signature['inputs'].values()
