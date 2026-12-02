@@ -247,3 +247,18 @@ A string such as `'42'` violates the integer schema and raises
 `jsonschema.ValidationError`. Non-JSON-serializable values raise
 `TypeError`; non-finite numbers raise `ValueError`. An incompatible O
 instance raises `TypeError` even if its serialized data would fit the schema.
+
+## Method schemas
+
+`o.JsonSchema.from_fields({'name': o.Str, 'age': o.Int})` returns a closed
+JSON Schema object for required named types, sharing definitions and
+references across fields. It reads type declarations without creating O
+classes or instances. An empty mapping describes an empty object.
+
+On a checked instance, `__get_method_schema__(method_name)` returns a native
+dictionary with `description` (method docstring or empty string), `inputs`
+(the closed schema of all declared named arguments) and `output` (the
+prepared schema of the direct result, including null for None). All names
+are required, matching `__arguments_to_o__`; the hook does not fill defaults
+or expand variadic arguments. Controllers remain responsible for restricting
+the supported signature profile and packaging the transport result.

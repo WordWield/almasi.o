@@ -11,7 +11,7 @@
 
 import asyncio
 
-from jsonschema import ValidationError
+from jsonschema import Draft202012Validator, ValidationError
 
 from almasi import a, o
 
@@ -200,3 +200,30 @@ class TestStrictResults(o.Tester):
 				assert True
 			else:
 				assert False, invalid
+
+	# Publish the same fixed argument contract without allocating O entities.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_method_schema(
+		cls
+	):
+		probe = o.tests.StrictProbe()
+
+		with a.services.Tracker.track_writes() as changes:
+			schema = probe.__get_method_schema__('identify')
+			empty  = probe.__get_method_schema__('command')
+
+		assert not changes.observed_ids
+		assert set(schema) == {'description', 'inputs', 'output'}
+		assert schema['inputs']['required'] == ['person', 'age']
+		assert schema['output'] == probe.__get_method_signature__('identify')['output']['jsonschema']
+
+		validator = Draft202012Validator(schema['inputs'])
+		Draft202012Validator.check_schema(schema['inputs'])
+		assert validator.is_valid({'person': {'name': 'Ada'}, 'age': 42})
+		assert not validator.is_valid({'person': {'name': 'Ada'}})
+		assert not validator.is_valid({'person': {'name': 'Ada'}, 'age': 42, 'extra': True})
+		assert not validator.is_valid({'person': {}, 'age': 42})
+		assert Draft202012Validator(empty['inputs']).is_valid({})
+		assert not Draft202012Validator(empty['inputs']).is_valid({'extra': True})
+		assert empty['output'] == {'type': 'null'}
