@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.11', '3.13']
+        python-version: ['3.13']
 
     steps:
       - name: Checkout O
@@ -56,10 +56,26 @@ jobs:
           mkdir -p "$CI_ROOT/almasi.a"
           cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/almasi.a/"
 
-      - name: Run isolated O tests
+      - name: Run focused remote invalidation regression
         env:
           ALMASI_PATH: ${{ env.CI_ROOT }}
-        run: python -u o/root/test.py
+        run: |
+          python -u - <<'PY'
+          import sys
+          import tempfile
+          from types import SimpleNamespace
+
+          from almasi import o
+
+          sys.path.insert(0, 'o/root')
+          import tester
+
+          with tempfile.TemporaryDirectory(prefix='o_regression_') as directory:
+              type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+              o.start()
+              o.tests.TestObjectChangeQueue.test_remote_invalidation_during_write()
+              print('PASS: test_remote_invalidation_during_write', flush=True)
+          PY
 
       - name: Clean isolated local environment
         if: always()

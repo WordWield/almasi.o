@@ -369,3 +369,33 @@ with tempfile.TemporaryDirectory() as directory:
 		assert 'Critical cache invalidation failure' in result.stderr
 		assert 'cache failure probe' in result.stderr
 		assert 'continued' not in result.stdout
+
+	# Invalidate a real atomic value without joining another thread's write batch.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_remote_invalidation_during_write(cls):
+		service = o.services.ObjectChangeQueue
+		service._queue.flush()
+		state = cls._patch_runtime()
+
+		try:
+			memory = o.services.Memory
+			atom   = o.Int(1)
+			key    = f'{atom.__proto__}.__value__'
+
+			memory.set(key, 42, [])
+			service._queue.flush()
+
+			with memory.write() as batch:
+				batch.set(key, 99, [])
+				service.submit([atom.id], is_local=False)
+				service._queue.flush()
+
+				assert atom.__value__ == 42
+				assert memory.get(key) == 99
+				batch.set(key, 42, [])
+
+			assert memory.get(key) == atom.__value__ == 42
+		finally:
+			service._queue.flush()
+			cls._restore_runtime(state)

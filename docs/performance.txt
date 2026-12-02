@@ -1,32 +1,39 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
-Integrate shared Core Annotation and O Strict.
-Measured candidate O: 04c4d32bff60f50de80d00ab8b674c1195649a4d
-Baseline O: 5a9034fea55ead696eeae46b3605022348f20362
-Core (both): dcd5b253bdb5be1d82405f2f478559c8ffbd10b1
-Almasi Loader (both): 42f45c8912ea48e07797378a94b159ad78a4bb11
-Measured: 2026-12-01 UTC
-Run: https://github.com/WordWield/almasi.o/actions/runs/46681975815/job/142765516652
+Isolate LMDB transactions by thread; optimize the transaction hot path.
+Measured candidate O: 8fab79742e4f707c6d78ddd2eb4bd897164bed23
+Baseline O: 9e84a94666aadeb92dedc08ad342966540b52582
+Initial thread-local O: 02ce4f9ffe7117cf02c2fe7199ce659c14db3d9f
+Core (all): 118a357f2f83d9b8aa5fd178e82feaaee35135dd
+Almasi Loader (all): 42f45c8912ea48e07797378a94b159ad78a4bb11
+Measured: 2026-12-02 UTC
+Run: https://github.com/WordWield/almasi.o/actions/runs/46787924671/job/143142603225
 Python 3.11.14; self-hosted macOS runner.
-Expanded graph workload, five alternating rounds of 1000 operations per
-revision; medians in microseconds per operation, pinned dependencies.
+Expanded graph workload, six alternating rounds of 1000 operations per
+revision; Memory probe: six rounds of 30000 iterations per revision.
+Medians in microseconds per iteration; lower is faster.
 
-Operation                     Baseline   Candidate    Delta
-list_getitem                0.482250    0.489417 +1.49%
-list_setitem               52.556541   51.964084 -1.13%
-dict_getitem                0.875334    1.041542 +18.99%
-dict_setitem               57.398083   57.047833 -0.61%
-object_attr_get             0.036625    0.036583 -0.11%
-object_attr_set           119.371166  118.115084 -1.05%
-object_create             135.873833  139.319459 +2.54%
-define                    129.712500  129.773916 +0.05%
+| Operation | Master | Initial | Optimized | Delta vs master |
+| list_getitem | 0.575459 | 0.608375 | 0.578625 | +0.55% |
+| list_setitem | 54.531083 | 56.752187 | 53.657375 | -1.60% |
+| dict_getitem | 0.906021 | 0.886958 | 0.868771 | -4.11% |
+| dict_setitem | 56.690188 | 60.123374 | 57.164146 | +0.84% |
+| object_attr_get | 0.036937 | 0.037208 | 0.036563 | -1.01% |
+| object_attr_set | 123.593395 | 127.351938 | 124.133167 | +0.44% |
+| object_create | 148.078229 | 141.764166 | 139.767291 | -5.61% |
+| define | 132.863250 | 134.547396 | 132.810563 | -0.04% |
+| memory_get | 1.995234 | 2.002965 | 1.952951 | -2.12% |
+| memory_set | 4.963127 | 5.069874 | 5.038397 | +1.52% |
+| nested_read | 1.075666 | 1.165212 | 1.165845 | +8.38% |
+| nested_write | 1.343694 | 1.384803 | 1.400192 | +4.20% |
+| read_in_write | 0.489631 | 0.517931 | 0.512376 | +4.65% |
 
-Dict.get is slower in all five paired rounds (median increase 19.0%).
-Object creation is 2.5% slower; other medians differ by at most 1.5%.
-The cause of the Dict.get regression has not been isolated. This is not
-a claim of zero regression. Strict invocation is not separately measured.
-The final squash retains the measured runtime and dependency pins;
-only this performance record is added after the measurement.
+Standard O operations have at most 0.84% median regression in this run.
+Nested read/write have 8.38%/4.20% overhead; read-in-write has 4.65%.
+These are measured medians, not a bound on all workloads.
+The final revision adds a regression test and this measured record without
+changing the measured production code or dependencies. The owner explicitly
+requested no additional performance run for the test-only revision.
 
 HISTORICAL NOTES (before per-commit policy)
 ----------------------------------------------------------------------
