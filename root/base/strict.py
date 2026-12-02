@@ -25,7 +25,8 @@ class Strict(a.base.Strict):
 
 	# Validate JSON against the schema prepared for the declared value.
 	# ----------------------------------------------------------------------
-	def __validate__(self, field, value):
+	@staticmethod
+	def __validate__(field, value):
 		json.dumps(value, allow_nan=False)
 		Draft202012Validator(field['jsonschema'], registry=Registry()).validate(value)
 
@@ -40,11 +41,25 @@ class Strict(a.base.Strict):
 
 		return self._check_type(result, data_type)
 
-	# Serialize a checked result and validate its external representation.
+	# Check ordinary calls without constructing temporary O results.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def __validate_output__(cls, signature, output):
+		field = signature['output']
+
+		if isinstance(output, o.T):
+			cls._check_type(output, field['type'])
+		else:
+			cls.__validate__(field, output)
+
+	# Serialize O values or validate native data directly against the schema.
 	# ----------------------------------------------------------------------
 	def __from_o__(self, field, value):
-		value = self._check_type(value, field['type'])
-		data  = None if value is None else value.to_data()
+		if isinstance(value, o.T):
+			value = self._check_type(value, field['type'])
+			data  = value.to_data()
+		else:
+			data = value
 
 		return self.__validate__(field, data)
 
