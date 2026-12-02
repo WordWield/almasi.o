@@ -29,7 +29,7 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 		invalid = [
 			name
 			for name, declaration in vars(cls).items()
-			if cls._is_public_method(name, declaration)
+			if cls.__is_public_method__(name, declaration)
 			and not cls._is_valid_method(declaration, cls.__get_method_signature__(name))
 		]
 
@@ -116,14 +116,6 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 	# ======================================================================
 	# PRIVATE METHODS
 	# ======================================================================
-
-	# Identify public method declarations subject to the controller contract.
-	# ----------------------------------------------------------------------
-	@staticmethod
-	def _is_public_method(name, declaration):
-		return not name.startswith('_') and (
-			isfunction(declaration) or isinstance(declaration, (classmethod, staticmethod))
-		)
 
 	# Determine whether a declaration satisfies the external operation contract.
 	# ----------------------------------------------------------------------

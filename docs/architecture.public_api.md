@@ -288,6 +288,18 @@ are required, matching `__arguments_to_o__`; the hook does not fill defaults
 or expand variadic arguments. Controllers remain responsible for restricting
 the supported signature profile and packaging the transport result.
 
+## Method classification
+
+Reflection provides `__is_method__(declaration)`,
+`__is_public_method__(name, declaration)` and
+`__is_private_method__(name, declaration)` as boolean predicates on raw
+class attributes (for example, entries in `vars(cls)`). Ordinary functions
+and function-backed classmethod/staticmethod declarations count as methods.
+Public names do not begin with `_`; private names do, including framework
+methods. Non-method attributes satisfy neither visibility predicate.
+The predicates do not bind or invoke descriptors. Strict and Controller
+use the same classification.
+
 ## External controllers
 
 `o.base.Controller` inherits `a.ReloadableSingleton` and `o.base.Strict`.
