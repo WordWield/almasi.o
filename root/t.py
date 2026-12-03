@@ -303,6 +303,21 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 	# PUBLIC METHODS
 	# ======================================================================
 
+	# Resolve the immediate persistent owner of an instance in tree mode.
+	# ----------------------------------------------------------------------
+	@property
+	def parent(
+		self
+	) -> 'o.T | None':
+		if o.TREE_MODE:
+			with o.services.Memory.read() as memory:
+				parent_id = memory.get(f'tree/parents/{self.id}', None)
+				parent    = o.services.Entity.get(parent_id) if parent_id is not None else None
+		else:
+			raise ValueError('Parent is only defined in tree mode')
+
+		return parent
+
 	# Drop class (with subclasses and instances) or single instance
 	# ----------------------------------------------------------------------
 	@o.dual_method

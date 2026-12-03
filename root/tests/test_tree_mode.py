@@ -166,6 +166,39 @@ class TestTreeMode(o.Tester):
 			o.TREE_MODE = old_mode
 			cls._restore_runtime(state)
 
+	# Resolve a parent by object identity and follow a changed holding edge.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_parent(cls):
+		state    = cls._patch_runtime()
+		old_mode = o.TREE_MODE
+		o.TREE_MODE = True
+
+		try:
+			child = o.T()
+			first = o.Dict({'what': child})
+			other = o.Dict({})
+
+			assert o.services.Entity.get(child.id).parent is first
+			assert first.parent is None
+
+			del first['what']
+			assert child.parent is None
+
+			other['object'] = child
+			assert child.parent is other
+
+			o.TREE_MODE = False
+
+			try:
+				child.parent
+				assert False
+			except ValueError as error:
+				assert 'tree mode' in str(error)
+		finally:
+			o.TREE_MODE = old_mode
+			cls._restore_runtime(state)
+
 	# Persist the mode across processes and reject conflicting restarts.
 	# ----------------------------------------------------------------------
 	@classmethod
