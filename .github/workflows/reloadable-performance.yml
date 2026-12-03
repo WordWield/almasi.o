@@ -41,7 +41,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: 2c32fd3128d412a055878c24ccc48c1ecbfb36c0
+          ref: 118a357f2f83d9b8aa5fd178e82feaaee35135dd
           path: baseline_core
 
       - name: Prepare isolated local Python
@@ -56,7 +56,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install ./loader -r ./core/requirements.txt -r ./after/requirements.txt
+          python -m pip install ./loader -r ./core/requirements.txt -r ./after/requirements.txt -r ./before/requirements.txt
           mkdir -p "$CI_ROOT/before" "$CI_ROOT/after"
           ln -s "$GITHUB_WORKSPACE/before" "$CI_ROOT/before/almasi.o"
           ln -s "$GITHUB_WORKSPACE/after" "$CI_ROOT/after/almasi.o"
