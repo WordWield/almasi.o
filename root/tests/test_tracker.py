@@ -347,10 +347,10 @@ class TestTracker(o.Tester):
 				Model     = o.T.extend('TrackerMixedReads', value=int)
 				item      = Model(value=7)
 
-				directory.write('value.json', 11)
+				directory.save('value.json', 11)
 
 				with a.services.Tracker.track_reads() as resource:
-					assert directory.read('value.json') == 11
+					assert directory.load('value.json') == 11
 					assert item.value == 7
 
 				assert resource.observed_ids == {directory.join('value.json'), item.id}
