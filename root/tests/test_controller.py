@@ -49,6 +49,9 @@ class TestController(o.Tester):
 		assert not probe.__is_valid_method__('_hidden')
 		assert not probe.__is_valid_method__('missing')
 		assert not probe.__is_valid_method__('print')
+		assert probe.__get_method__('identify', __name__='identify') is not None
+		assert probe.__get_method__('identify', __name__='number') is None
+		assert probe.__get_method__('print') is None
 
 		assert {method.__name__ for method in probe.__list_methods__()} == {
 			'identify', 'number', 'command', 'defaulted', 'nested', 'invalid_output', 'binary'
@@ -62,6 +65,7 @@ class TestController(o.Tester):
 		assert asyncio.run(probe.__invoke__('number')).to_data() == 42
 		assert asyncio.run(probe.__invoke__('command')) is None
 		assert asyncio.run(probe.__invoke__('defaulted')).to_data() == 7
+		assert asyncio.run(probe.__invoke__('defaulted', other=None)).to_data() == 7
 		assert asyncio.run(probe.__invoke__('defaulted', other='8')).to_data() == 8
 		assert asyncio.run(probe.__invoke__('binary', value=b'\x00\xff')).to_data() == b'\x00\xff'
 

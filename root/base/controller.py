@@ -10,7 +10,7 @@
 # ==============================================================================
 
 from functools import wraps
-from inspect   import getdoc
+from inspect   import getdoc, signature as inspect_signature
 
 from almasi import a, o
 
@@ -41,13 +41,15 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 
 	# Restrict native reflection to externally declared controller operations.
 	# ----------------------------------------------------------------------
-	def __get_method__(self, name, **attributes):
-		owner  = next((base for base in type(self).__mro__ if name in vars(base)), None)
-		method = None
+	def __get_method__(
+		self,
+		name,          # Name of the operation to resolve.
+		**attributes   # Required declaration metadata.
+	):
+		method = super().__get_method__(name, **attributes)
 
-		if owner is not None and owner is not Controller and issubclass(owner, Controller):
-			if self.__is_valid_method__(name):
-				method = super().__get_method__(name, **attributes)
+		if method is not None and not self.__is_valid_method__(name):
+			method = None
 
 		return method
 
@@ -70,7 +72,16 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 		method = self.__get_method__(method_name)
 
 		if method is not None:
-			result = await method.__wrapped__(self, **arguments)
+			operation = method.__wrapped__
+			signature = self.__get_method_signature__(method_name)
+			bound     = self._cast_arguments(inspect_signature(operation).bind, signature, (self,), arguments)
+
+			try:
+				output = await operation(*bound.args, **bound.kwargs)
+			except a.exceptions.StrictInputError as error:
+				raise RuntimeError(str(error)) from error
+
+			result = self._cast_output(signature, output)
 		else:
 			controller_name = a.String.camel_to_snake(type(self).__name__)
 			raise AttributeError(f'Unknown controller method: {controller_name}.{method_name}')
@@ -111,15 +122,18 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 		result = False
 
 		if cls.__is_public_method__(name):
-			signature = cls.__get_method_signature__(name)
+			owner = next(base for base in cls.__mro__ if name in vars(base))
 
-			has_named_inputs = all(
-				field.get('kind') in (None, 'keyword_only')
-				for field in signature['inputs'].values()
-			)
-			is_instance_method = signature['declaration'] == 'instancemethod'
+			if owner is not Controller and issubclass(owner, Controller):
+				signature = cls.__get_method_signature__(name)
 
-			result = signature['is_async'] and is_instance_method and has_named_inputs
+				has_named_inputs = all(
+					field.get('kind') in (None, 'keyword_only')
+					for field in signature['inputs'].values()
+				)
+				is_instance_method = signature['declaration'] == 'instancemethod'
+
+				result = signature['is_async'] and is_instance_method and has_named_inputs
 
 		return result
 
@@ -127,25 +141,15 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 	# PRIVATE METHODS
 	# ======================================================================
 
-	# Keep direct calls invalid while preserving native operation metadata.
-	# Classify nested input errors only within the external execution boundary.
+	# Prevent direct operation calls while retaining their reflection metadata.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def _decorate_method(cls, method, signature):
 		@wraps(method)
-		async def execute(*args, **kwargs):
-			try:
-				result = await method(*args, **kwargs)
-			except a.exceptions.StrictInputError as error:
-				raise RuntimeError(str(error)) from error
-
-			return result
-
-		checked = super()._decorate_method(execute, signature)
-
-		@wraps(checked)
 		async def exposed(*args, **kwargs):
 			raise RuntimeError('Controller operations must be invoked through __invoke__')
+
+		exposed.__signature__ = signature
 
 		return exposed
 
