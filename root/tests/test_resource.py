@@ -130,14 +130,14 @@ class TestResource(o.Tester):
 		try:
 			with tempfile.TemporaryDirectory() as root:
 				directory = a.Directory(a, root, 'tracking.mixed_delivery')
-				directory.write('settings.json', 1)
+				directory.save('settings.json', 1)
 				Model = o.T.extend('ResourceMixedSources', value=int)
 				item  = Model(value=7)
 				path  = directory.join('settings.json')
 				service._queue.flush()
 
 				with a.services.Tracker.track_reads(resource):
-					assert directory.read('settings.json') == 1
+					assert directory.load('settings.json') == 1
 					assert item.value == 7
 
 				resource.subscribe(received.put)
@@ -154,9 +154,9 @@ class TestResource(o.Tester):
 					assert received.get(timeout=5) == {item.id: a.DataManager.CHANGED}
 					assert resource.observed_ids == {path, item.id}
 
-					directory.write('settings.json', 2)
+					directory.save('settings.json', 2)
 					assert received.get(timeout=5) == {path: a.DataManager.CHANGED}
-					assert directory.read('settings.json') == 2
+					assert directory.load('settings.json') == 2
 				finally:
 					resource.unsubscribe()
 		finally:
