@@ -623,6 +623,14 @@ class TMeta(type(o.TReloadableModule)):
 
 		return False
 
+	# Check external data against this type without constructing an O entity.
+	# ----------------------------------------------------------------------
+	def validate(
+		cls,
+		value  # Native data to validate against the declared type.
+	):
+		return o.JsonSchema.validate(cls.to_json_schema(), value)
+
 	# Export strict JSON schema
 	# ----------------------------------------------------------------------
 	def to_json_schema(cls):

@@ -5,9 +5,11 @@
 # Export O type declarations as JSON Schema for data validation.
 #
 # RESPONSIBILITY BOUNDARIES:
-# Owns: Schema projection, definitions, references and field requiredness.
-# Delegates: Type and field metadata to O; instance validation to consumers.
+# Owns: Schema projection and validation of data against O schemas.
+# Delegates: Type and field metadata to O.
 # ==============================================================================
+
+import json
 
 from almasi import o
 UNDEFINED = o.Undefined
@@ -229,6 +231,73 @@ class JsonSchema(o.Module):
 
 		return schema
 
+	# Match data against the schema vocabulary used by O.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def _matches(cls, schema, value, defs):
+		if isinstance(schema, bool):
+			result = schema
+		else:
+			kind = schema.get('type')
+
+			result = (
+				('$ref' not in schema or cls._matches(
+					defs[schema['$ref'].removeprefix('#/$defs/')],
+					value,
+					defs
+				))
+				and ('anyOf' not in schema or any(
+					cls._matches(option, value, defs)
+					for option in schema['anyOf']
+				))
+				and ('not' not in schema or not cls._matches(schema['not'], value, defs))
+				and (kind is None or cls._matches_type(kind, value))
+			)
+
+			if result and isinstance(value, dict):
+				properties = schema.get('properties', {})
+				additional = schema.get('additionalProperties', True)
+
+				result = (
+					all(name in value for name in schema.get('required', []))
+					and all(
+						isinstance(name, str)
+						and cls._matches(properties.get(name, additional), item, defs)
+						for name, item in value.items()
+					)
+				)
+			elif result and isinstance(value, list):
+				result = all(cls._matches(schema.get('items', True), item, defs) for item in value)
+			elif result and isinstance(value, str):
+				result = len(value) >= schema.get('minLength', 0)
+
+		return result
+
+	# Distinguish JSON data kinds without coercing Python values.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def _matches_type(cls, kind, value):
+		if isinstance(kind, list):
+			result = any(cls._matches_type(option, value) for option in kind)
+		elif kind == 'object':
+			result = isinstance(value, dict)
+		elif kind == 'array':
+			result = isinstance(value, list)
+		elif kind == 'integer':
+			result = type(value) is int or (type(value) is float and value.is_integer())
+		elif kind == 'number':
+			result = type(value) in (int, float)
+		elif kind == 'string':
+			result = isinstance(value, str)
+		elif kind == 'boolean':
+			result = type(value) is bool
+		elif kind == 'null':
+			result = value is None
+		else:
+			raise TypeError(f'Unsupported JSON type: {kind}')
+
+		return result
+
 	# ======================================================================
 	# PUBLIC METHODS
 	# ======================================================================
@@ -267,3 +336,20 @@ class JsonSchema(o.Module):
 			schema['$defs'] = defs
 
 		return schema
+
+	# Validate native data without conversion or ontology writes.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def validate(
+		cls,
+		schema: dict,  # O schema describing accepted data.
+		value          # Native data to validate.
+	):
+		json.dumps(value, allow_nan=False)
+
+		if cls._matches(schema, value, schema.get('$defs', {})):
+			result = value
+		else:
+			raise TypeError('Value does not match schema')
+
+		return result

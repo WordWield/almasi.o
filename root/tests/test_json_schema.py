@@ -6,19 +6,30 @@
 #
 # RESPONSIBILITY BOUNDARIES:
 # Owns: Regression assertions for schema generation and accepted data.
-# Delegates: Schema validation to the existing jsonschema dependency.
+# Delegates: Schema validation to O.
 # ==============================================================================
 
 import os
 import runpy
-
-from jsonschema import Draft202012Validator
 
 from almasi import a, o
 
 
 class TestJsonSchema(o.Tester):
 	RUNTIME_PREFIX = 'o_json_schema_'
+
+	# Determine whether the native validator accepts a test value.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _is_valid(schema, value):
+		try:
+			o.JsonSchema.validate(schema, value)
+			result = True
+		except TypeError:
+			result = False
+
+		return result
+
 
 	# ----------------------------------------------------------------------
 	@classmethod
@@ -254,8 +265,7 @@ class TestJsonSchema(o.Tester):
 			)
 
 			for schema in (Parent.to_json_schema(), Parent.to_prompt_schema()):
-				Draft202012Validator.check_schema(schema)
-				validator = Draft202012Validator(schema)
+
 				child_ref = {'$ref': f'#/$defs/{Child.__proto__}'}
 
 				assert schema['properties']['required'] == child_ref
@@ -264,13 +274,13 @@ class TestJsonSchema(o.Tester):
 				}
 
 				for value in ({}, {'optional': None}, {'optional': {'name': 'Grace'}}):
-					assert validator.is_valid({'required': {'name': 'Ada'}, **value})
+					assert cls._is_valid(schema, {'required': {'name': 'Ada'}, **value})
 
 				for value in (False, 42, [], {}, {'name': 42}, {'name': 'Grace', 'extra': True}):
-					assert not validator.is_valid({'required': {'name': 'Ada'}, 'optional': value})
+					assert not cls._is_valid(schema, {'required': {'name': 'Ada'}, 'optional': value})
 
-				assert not validator.is_valid({'required': None})
-				assert not validator.is_valid({'optional': None})
+				assert not cls._is_valid(schema, {'required': None})
+				assert not cls._is_valid(schema, {'optional': None})
 
 		finally:
 			cls._restore_runtime(state)
@@ -288,9 +298,8 @@ class TestJsonSchema(o.Tester):
 			Node.child = o.F(Node, default=None)
 
 			schema    = Node.to_json_schema()
-			validator = Draft202012Validator(schema)
 
-			Draft202012Validator.check_schema(schema)
+
 
 			for value in (
 				{'name': 'root'},
@@ -298,14 +307,14 @@ class TestJsonSchema(o.Tester):
 				{'name': 'root', 'child': {'name': 'leaf'}},
 				{'name': 'root', 'child': {'name': 'leaf', 'child': None}},
 			):
-				assert validator.is_valid(value), value
+				assert cls._is_valid(schema, value), value
 
 			for value in (
 				{'name': 'root', 'child': {}},
 				{'name': 'root', 'child': {'name': 'leaf', 'child': 1}},
 				{'name': 'root', 'child': {'name': 'leaf', 'extra': True}},
 			):
-				assert not validator.is_valid(value), value
+				assert not cls._is_valid(schema, value), value
 
 		finally:
 			cls._restore_runtime(state)
@@ -326,25 +335,24 @@ class TestJsonSchema(o.Tester):
 			)
 
 			schema    = Example.to_json_schema()
-			validator = Draft202012Validator(schema)
 
-			Draft202012Validator.check_schema(schema)
 
-			assert validator.is_valid({})
-			assert validator.is_valid({'text': None, 'items': None, 'values': None})
-			assert validator.is_valid({'text': 'ok', 'items': [1], 'values': {'a': 1}})
-			assert not validator.is_valid({'text': 1})
-			assert not validator.is_valid({'items': ['bad']})
-			assert not validator.is_valid({'values': {'a': 'bad'}})
+
+			assert cls._is_valid(schema, {})
+			assert cls._is_valid(schema, {'text': None, 'items': None, 'values': None})
+			assert cls._is_valid(schema, {'text': 'ok', 'items': [1], 'values': {'a': 1}})
+			assert not cls._is_valid(schema, {'text': 1})
+			assert not cls._is_valid(schema, {'items': ['bad']})
+			assert not cls._is_valid(schema, {'values': {'a': 'bad'}})
 			# Validate union annotations independently of O's type embodiment.
 			# --------------------------------------------------------------
 			union_schema = o.JsonSchema._get_annotation_schema(str | int | None, {}, ())
-			union        = Draft202012Validator(union_schema)
+
 
 			for value in (None, 'ok', 2):
-				assert union.is_valid(value)
+				assert cls._is_valid(union_schema, value)
 
-			assert not union.is_valid([])
+			assert not cls._is_valid(union_schema, [])
 
 		finally:
 			cls._restore_runtime(state)
@@ -415,18 +423,55 @@ class TestJsonSchema(o.Tester):
 			assert schema['required'] == ['first', 'second', 'age']
 			assert list(schema['$defs']) == [Child.__proto__]
 			assert schema['properties']['first'] == schema['properties']['second']
-			Draft202012Validator.check_schema(schema)
 
-			validator = Draft202012Validator(schema)
 			value     = {'first': {'name': 'Ada', 'next': {'name': 'Grace'}}, 'second': {'name': 'Lin'}, 'age': 42}
 
-			assert validator.is_valid(value)
-			assert not validator.is_valid({**value, 'age': '42'})
-			assert not validator.is_valid({**value, 'second': {}})
-			assert not validator.is_valid({**value, 'extra': True})
+			assert cls._is_valid(schema, value)
+			assert not cls._is_valid(schema, {**value, 'age': '42'})
+			assert not cls._is_valid(schema, {**value, 'second': {}})
+			assert not cls._is_valid(schema, {**value, 'extra': True})
 		finally:
 			cls._restore_runtime(state)
 
+
+	# Verify native validation of the complete serialization vocabulary.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_serialization_schema_validation(cls):
+		schema = o.json.SerializerSchema
+		value  = {'classes': {}, 'instance': {'__class__': 'o.T', 'child': {'x': [1, None]}}}
+
+		assert o.JsonSchema.validate(schema, value) is value
+
+		for invalid in (
+			{},
+			{'classes': {}, 'instance': {'__class__': ''}},
+			{'classes': {}, 'instance': {'__class__': 'o.T', 'child': {'__class__': 1}}},
+			{'classes': {}, 'instance': {'__class__': 'o.T', '__value__': []}},
+			{'classes': {'o.T.X': {'field': {}}}, 'instance': {'__class__': 'o.T.X'}}
+		):
+			assert not cls._is_valid(schema, invalid)
+
+	# Preserve data identity and reject invalid numbers and mismatched atomic types.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_type_validation(cls):
+		assert o.Int.validate(42) == 42
+		assert o.Int.validate(42.0) == 42.0
+		assert o.Float.validate(42) == 42
+		assert not cls._is_valid(o.Int.to_json_schema(), True)
+		assert not cls._is_valid(o.Int.to_json_schema(), '42')
+
+		value = {'a': [1, None, {'b': True}]}
+		assert o.Dict.validate(value) is value
+
+		for invalid in (float('nan'), float('inf'), -float('inf')):
+			try:
+				o.Float.validate(invalid)
+			except ValueError:
+				assert True
+			else:
+				assert False
 
 if __name__ == '__main__':
 	TestJsonSchema.run()
