@@ -33,7 +33,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: 2659988f98609e28107be07359c07fbf1296f138
+          ref: 5b6006bd1b64daedc02c8579b0477dd1f1641960
           path: core
 
       - name: Prepare isolated local Python

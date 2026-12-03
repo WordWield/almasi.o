@@ -9,7 +9,7 @@
 # Delegates: Type validation and individual value conversion to Strict.
 # ==============================================================================
 
-from inspect import getdoc, iscoroutinefunction, isfunction
+from inspect import getdoc
 
 from almasi import a, o
 
@@ -124,14 +124,13 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 
 		if cls.__is_public_method__(name):
 			signature = cls.__get_method_signature__(name)
-			method    = signature['declaration']
 
-			is_input = all(
+			has_required_named_inputs = all(
 				'default' not in field and field.get('kind') in (None, 'keyword_only')
 				for field in signature['inputs'].values()
 			)
-			is_method = isfunction(method) and iscoroutinefunction(method)
+			is_instance_method = not isinstance(signature['declaration'], (classmethod, staticmethod))
 
-			result = is_input and is_method
+			result = signature['is_async'] and is_instance_method and has_required_named_inputs
 
 		return result

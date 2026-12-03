@@ -292,8 +292,8 @@ the supported signature profile and packaging the transport result.
 
 Reflection provides `__is_method__(name)`, `__is_public_method__(name)`
 and `__is_private_method__(name)` as boolean predicates on string attribute
-names. Method signatures always contain the raw `declaration` alongside
-`inputs` and `output`. These three mandatory fields describe the method
+names. Method signatures always contain the raw `declaration`, boolean `is_async`,
+`inputs` and `output`. These four mandatory fields describe the method
 contract, not its transport representation. See Core's
 architecture.reflection.md for the full contract. Strict and Controller
 share this classification.
@@ -326,6 +326,9 @@ declarations of controller subclasses must satisfy the common signature profile;
 evaluated for public declarations when the subclass is created. It accepts a
 method name and returns bool: public, asynchronous instance methods with
 required named parameters are valid; private or missing methods are not.
+The required named parameter restriction follows from the closed input schema
+and exact argument mapping used by Controller. Coroutine identity comes from
+Reflection, not transport-specific inspection.
 Specializations may extend this predicate through `super()` to impose
 transport-specific restrictions. Non-public declarations are not rejected
 merely because they are not valid external operations.
