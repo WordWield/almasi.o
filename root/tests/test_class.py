@@ -531,7 +531,7 @@ class TestClass(o.Tester):
 					assert o.T.__bases__ == (o.TReloadableModule,)
 					assert '__original_module__' not in o.TReloadableModule.__dict__
 					Original     = cls._source_class(state, class_name, source)
-					subscription = Original.__dict__.get('_reload_subscription')
+					subscription = Original.__dict__.get('_self_reload_resource')
 					assert subscription is not None
 					assert Original.__original_module__ == os.path.realpath(path)
 
@@ -549,7 +549,7 @@ class TestClass(o.Tester):
 					assert instance.read() == 'after'
 					assert o.services.Cache.entities[Original.id] is Updated
 					assert getattr(o.tests_runtime, class_name) is Updated
-					assert Updated._reload_subscription is subscription
+					assert Updated._self_reload_resource is subscription
 			finally:
 				if subscription is not None:
 					subscription.unsubscribe()
