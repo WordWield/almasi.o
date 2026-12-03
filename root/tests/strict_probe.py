@@ -64,3 +64,29 @@ class StrictProbe(o.base.Strict):
 		age   : o.Int    # Age included in the input contract.
 	) -> Person:
 		return person
+
+	# Exercise the same cast for native binary input and output.
+	# ----------------------------------------------------------------------
+	def binary(self, value: o.Bytes) -> o.Bytes:
+		return value
+
+	# Preserve defaults without making a second validation contract.
+	# ----------------------------------------------------------------------
+	def defaulted(
+		self,
+		value: o.Int = 7  # Optional but non-nullable value.
+	) -> o.Int:
+		return value
+
+	# Allow None only through the declared nullable default.
+	# ----------------------------------------------------------------------
+	def nullable(
+		self,
+		value: o.Int = None  # Optional nullable value.
+	) -> o.Int:
+		return 0 if value is None else value
+
+	# Let an ordinary Strict caller observe a nested input failure.
+	# ----------------------------------------------------------------------
+	def nested(self) -> o.Int:
+		return self.defaulted('invalid')

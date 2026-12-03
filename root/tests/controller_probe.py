@@ -38,7 +38,7 @@ class ControllerProbe(o.base.Controller):
 	) -> Person:
 		return person
 
-	# Return a native result without allocating an O entity.
+	# Convert a native result into its declared O type.
 	# ----------------------------------------------------------------------
 	async def number(self) -> o.Int:
 		return 42
@@ -47,3 +47,30 @@ class ControllerProbe(o.base.Controller):
 	# ----------------------------------------------------------------------
 	async def command(self) -> None:
 		return None
+
+	# Accept optional named inputs with the same semantics as Strict.
+	# ----------------------------------------------------------------------
+	async def defaulted(
+		self,
+		value : o.Int = 7,    # Optional non-nullable value.
+		other : o.Int = None  # Optional nullable value.
+	) -> o.Int:
+		return value if other is None else other
+
+	# Classify an internal Strict input failure as an execution failure.
+	# ----------------------------------------------------------------------
+	async def nested(self) -> o.Int:
+		return o.tests.StrictProbe().defaulted('invalid')
+
+	# Classify an invalid result separately from invalid external input.
+	# ----------------------------------------------------------------------
+	async def invalid_output(self) -> o.Int:
+		return 'invalid'
+
+	# Use a non-JSON type without requiring schema export on declaration.
+	# ----------------------------------------------------------------------
+	async def binary(
+		self,
+		value: o.Bytes  # Native or already embodied bytes.
+	) -> o.Bytes:
+		return value

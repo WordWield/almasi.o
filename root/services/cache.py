@@ -20,6 +20,7 @@ class Cache(o.Singleton):
 			float      : 'o.T.Atom.Float',
 			bool       : 'o.T.Atom.Bool',
 			str        : 'o.T.Atom.Str',
+			bytes      : 'o.T.Atom.Bytes',
 			type(None) : 'o.T.Atom.Null',
 			list       : 'o.T.List',
 			dict       : 'o.T.Dict',

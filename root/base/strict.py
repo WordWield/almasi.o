@@ -2,11 +2,11 @@
 # STRICT
 # ==============================================================================
 # PURPOSE:
-# Extend checked Python methods with a fixed JSON contract for O values.
+# Execute typed methods using the existing ontology conversion contract.
 #
 # RESPONSIBILITY BOUNDARIES:
-# Owns: Checked method contracts and external value preparation.
-# Delegates: Method checks to Core, data validation and conversion to O.
+# Owns: O type declarations and conversion at both checked boundaries.
+# Delegates: Binding and execution to Core; value casting to Entity.
 # ==============================================================================
 
 from almasi import a, o
@@ -18,73 +18,45 @@ class Strict(a.base.Strict):
 	# FRAMEWORK METHODS
 	# ======================================================================
 
-	# Check native data against the prepared method contract.
-	# ----------------------------------------------------------------------
-	@staticmethod
-	def __validate__(field, value):
-		return o.JsonSchema.validate(field['jsonschema'], value)
-
-	# Validate input data without reconstructing an already compatible O entity.
-	# ----------------------------------------------------------------------
-	def __to_o__(self, field, value):
-		data_type = field['type']
-		self.__validate__(field, value.to_data() if isinstance(value, o.T) else value)
-		result = o.services.Entity.cast(data_type, value)
-
-		return self._check_type(result, data_type)
-
-	# Check ordinary calls without constructing temporary O results.
+	# Convert both arguments and results using the same ontology cast.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def __validate_output__(cls, signature, output):
-		field = signature['output']
-
-		if isinstance(output, o.T):
-			cls._check_type(output, field['type'])
+	def __cast_in__(cls, annotation, value):
+		if annotation is type(None):
+			result = super().__cast_in__(annotation, value)
+		elif value is not o.Undefined and (value is not None or issubclass(annotation, o.Null)):
+			try:
+				result = o.services.Entity.cast(annotation, value)
+			except AttributeError as error:
+				raise TypeError(str(error)) from error
 		else:
-			cls.__validate__(field, output)
+			raise TypeError(f'Expected {annotation!r}, got {value!r}')
 
-	# Serialize O values or validate native data directly against the schema.
-	# ----------------------------------------------------------------------
-	def __from_o__(self, field, value):
-		if isinstance(value, o.T):
-			value = self._check_type(value, field['type'])
-			data  = value.to_data()
-		else:
-			data = value
-
-		return self.__validate__(field, data)
+		return result
 
 	# ======================================================================
 	# PRIVATE METHODS
 	# ======================================================================
 
-	# Prepare the JSON contract before publishing the checked method.
+	# Restrict declarations to concrete ontology types without requiring JSON.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def _prepare_signature(cls, signature):
 		signature = super()._prepare_signature(signature)
 
 		for field in signature['inputs'].values():
-			cls._prepare_schema(field)
+			cls._require_type(field['type'])
 
-		output = signature['output']
+		output = signature['output']['type']
 
-		if output['type'] is type(None):
-			output['jsonschema'] = {'type': 'null'}
-		else:
-			cls._prepare_schema(output)
+		if output is not type(None):
+			cls._require_type(output)
 
 		return signature
 
-	# Derive and check the schema of a concrete O type once.
+	# Reject ambiguous or non-ontology declarations before method publication.
 	# ----------------------------------------------------------------------
 	@staticmethod
-	def _prepare_schema(field):
-		data_type    = field['type']
-		is_data_type = isinstance(data_type, type) and issubclass(data_type, o.T) and data_type is not o.T
-
-		if is_data_type:
-			field['jsonschema'] = data_type.to_json_schema()
-		else:
-			raise TypeError(f'Expected a concrete O type, got {data_type!r}')
+	def _require_type(annotation):
+		if not (isinstance(annotation, type) and issubclass(annotation, o.T) and annotation is not o.T):
+			raise TypeError(f'Expected a concrete O type, got {annotation!r}')

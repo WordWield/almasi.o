@@ -2,11 +2,11 @@
 # TEST STRICT RESULTS
 # ==============================================================================
 # PURPOSE:
-# Verify native results without losing O identity or schema enforcement.
+# Verify symmetric typed invocation and identity preservation without JSON.
 #
 # RESPONSIBILITY BOUNDARIES:
-# Owns: Checked call, serialization and no-write assertions.
-# Delegates: Validation and persistence to the actual runtime.
+# Owns: Strict conversion and failure assertions.
+# Delegates: Casting and persistence to the actual ontology runtime.
 # ==============================================================================
 
 import asyncio
@@ -20,140 +20,84 @@ class TestStrictResults(o.Tester):
 	# PUBLIC METHODS
 	# ======================================================================
 
-	# Return native values unchanged without constructing persistent entities.
+	# Convert native results to their declared O representations.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def test_native_results(
-		cls
-	):
+	def test_native_results(cls):
 		probe = o.tests.StrictProbe()
 
-		for name, value in (
-			('number', 42),
-			('numbers', [1, 2]),
-			('person', {'name': 'Ada'}),
-			('command', None)
+		for name, value, expected in (
+			('number', '42', 42),
+			('numbers', [1, '2'], [1, 2]),
+			('person', {'name': 'Ada'}, {'name': 'Ada'}),
+			('number', o.Float(42.0), 42)
 		):
 			probe._result = value
 			method        = getattr(probe, name)
-			field         = probe.__get_method_signature__(name)['output']
+			data_type     = probe.__get_method_signature__(name)['output']['type']
+			result        = method()
 
-			with a.services.Tracker.track_writes() as changes:
-				assert method() is value
-				assert probe.__from_o__(field, value) is value
+			assert isinstance(result, data_type)
+			assert result.to_data() == expected
 
-			assert not changes.observed_ids
+		probe._result = None
+		assert probe.command() is None
 
 		probe._result = 'stdout'
-		assert asyncio.run(probe.text()) == 'stdout'
+		assert asyncio.run(probe.text()).to_data() == 'stdout'
 
-	# Reject malformed raw results at both checked and serialization boundaries.
+	# Preserve the identity of compatible O inputs and outputs without writes.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def test_invalid_results(
-		cls
-	):
+	def test_ontology_values(cls):
+		probe       = o.tests.StrictProbe()
+		person_type = probe.__get_method_signature__('identify')['inputs']['person']['type']
+		person      = person_type(name='Ada')
+		age         = o.Int(42)
+		binary      = o.Bytes(b'\x00\xff')
+
+		probe._result = age
+
+		with a.services.Tracker.track_writes() as changes:
+			assert probe.number() is age
+			assert probe.identify(person, age) is person
+			assert probe.binary(binary) is binary
+
+		assert not changes.observed_ids
+		assert probe.identify({'name': 'Ada'}, '42').to_data() == {'name': 'Ada'}
+		assert probe.binary(b'\x00\xff').to_data() == b'\x00\xff'
+
+	# Preserve the default contract and reject incompatible input and output.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_errors_and_defaults(cls):
 		probe = o.tests.StrictProbe()
 
-		for name, value, error in (
-			('number', '42', TypeError),
-			('number', True, TypeError),
-			('number', float('nan'), ValueError),
-			('number', object(), TypeError),
-			('numbers', [1, '2'], TypeError),
-			('person', {}, TypeError),
-			('person', {'name': 'Ada', 'extra': 1}, TypeError),
-			('command', 1, TypeError)
+		assert probe.defaulted().to_data() == 7
+		assert probe.defaulted('8').to_data() == 8
+		assert probe.nullable().to_data() == 0
+		assert probe.nullable(None).to_data() == 0
+		assert probe.nullable('9').to_data() == 9
+
+		for method, arguments in (
+			(probe.defaulted, ('invalid',)),
+			(probe.defaulted, (None,)),
+			(probe.identify, ()),
+			(probe.nested, ()),
 		):
+			try:
+				method(*arguments)
+			except a.exceptions.StrictInputError:
+				assert True
+			else:
+				assert False, method.__name__
+
+		for name, value in (('number', 'invalid'), ('number', None), ('command', 1)):
 			probe._result = value
-			field         = probe.__get_method_signature__(name)['output']
 
-			for method, args in ((getattr(probe, name), ()), (probe.__from_o__, (field, value))):
-				try:
-					method(*args)
-				except error:
-					assert True
-				else:
-					assert False, (name, value)
-
-		probe._result = 1
-
-		try:
-			asyncio.run(probe.text())
-		except TypeError:
-			assert True
-		else:
-			assert False
-
-	# Keep real O objects and reject a different O type even if JSON is compatible.
-	# ----------------------------------------------------------------------
-	@classmethod
-	def test_ontology_results(
-		cls
-	):
-		probe = o.tests.StrictProbe()
-		field = probe.__get_method_signature__('number')['output']
-		value = o.Int(42)
-
-		probe._result = value
-		assert probe.number() is value
-		assert probe.__from_o__(field, value) == 42
-
-		value         = o.Float(42.0)
-		probe._result = value
-
-		for method, args in ((probe.number, ()), (probe.__from_o__, (field, value))):
 			try:
-				method(*args)
-			except TypeError:
+				getattr(probe, name)()
+			except a.exceptions.StrictOutputError:
 				assert True
 			else:
-				assert False
-
-	# Preserve compatible O inputs and validate data before any necessary cast.
-	# ----------------------------------------------------------------------
-	@classmethod
-	def test_ontology_inputs(cls):
-		probe = o.tests.StrictProbe()
-
-		for name, value in (
-			('number', o.Int(42)),
-			('numbers', o.tests.StrictProbe.__get_method_signature__('numbers')['output']['type']([1, 2])),
-			('person', o.tests.StrictProbe.__get_method_signature__('person')['output']['type'](name='Ada'))
-		):
-			field = probe.__get_method_signature__(name)['output']
-
-			with a.services.Tracker.track_writes() as changes:
-				assert probe.__to_o__(field, value) is value
-
-			assert not changes.observed_ids
-
-		field = probe.__get_method_signature__('person')['output']
-		value = o.Dict({'name': 'Ada'})
-
-		for data in (value, {'name': 'Ada'}):
-			converted = probe.__to_o__(field, data)
-			assert isinstance(converted, field['type'])
-			assert converted.to_data() == {'name': 'Ada'}
-
-		for invalid in (o.Dict({}), o.Dict({'name': 42}), o.Dict({'name': 'Ada', 'extra': 1})):
-			with a.services.Tracker.track_writes() as changes:
-				try:
-					probe.__to_o__(field, invalid)
-				except TypeError:
-					assert True
-				else:
-					assert False
-
-			assert not changes.observed_ids
-
-		field = probe.__get_method_signature__('number')['output']
-		assert probe.__to_o__(field, 42).to_data() == 42
-
-		for invalid in ('42', o.Str('42')):
-			try:
-				probe.__to_o__(field, invalid)
-			except TypeError:
-				assert True
-			else:
-				assert False
+				assert False, name

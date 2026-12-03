@@ -1,3 +1,7 @@
+DRAFT REVIEW NOTICE: Stage 2 candidate measurements are pending the owner-approved
+final coordinated benchmark. The results below describe earlier measured revisions,
+not this candidate. Replace the latest section with fresh results before merging.
+
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
 Typed O Controller, native validation and Core reflection/reload changes.
