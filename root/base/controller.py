@@ -30,7 +30,7 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 			name
 			for name in vars(cls)
 			if cls.__is_public_method__(name)
-			and not cls._is_valid_method(cls.__get_method_signature__(name))
+			and not cls.__is_valid_method__(name)
 		]
 
 		if not invalid:
@@ -113,19 +113,25 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 
 		return result
 
-	# ======================================================================
-	# PRIVATE METHODS
-	# ======================================================================
-
-	# Determine whether a declaration satisfies the external operation contract.
+	# Determine whether a named method satisfies the external operation contract.
 	# ----------------------------------------------------------------------
-	@staticmethod
-	def _is_valid_method(signature):
-		method   = signature['declaration']
-		is_input = all(
-			'default' not in field and field.get('kind') in (None, 'keyword_only')
-			for field in signature['inputs'].values()
-		)
-		is_method = isfunction(method) and iscoroutinefunction(method)
+	@classmethod
+	def __is_valid_method__(
+		cls,
+		name: str  # Name of the candidate operation.
+	) -> bool:
+		result = False
 
-		return is_input and is_method
+		if cls.__is_public_method__(name):
+			signature = cls.__get_method_signature__(name)
+			method    = signature['declaration']
+
+			is_input = all(
+				'default' not in field and field.get('kind') in (None, 'keyword_only')
+				for field in signature['inputs'].values()
+			)
+			is_method = isfunction(method) and iscoroutinefunction(method)
+
+			result = is_input and is_method
+
+		return result

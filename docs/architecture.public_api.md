@@ -322,7 +322,12 @@ value conversion.
 
 Transport specializations may override operation selection. All public method
 declarations of controller subclasses must satisfy the common signature profile;
-`_is_valid_method(signature)` is the declaration predicate, evaluated
-when the subclass is created.
+`__is_valid_method__(name)` is the overridable classmethod predicate,
+evaluated for public declarations when the subclass is created. It accepts a
+method name and returns bool: public, asynchronous instance methods with
+required named parameters are valid; private or missing methods are not.
+Specializations may extend this predicate through `super()` to impose
+transport-specific restrictions. Non-public declarations are not rejected
+merely because they are not valid external operations.
 Protocol envelopes, serialization, resource subscriptions and routing remain
 the transport's responsibility.

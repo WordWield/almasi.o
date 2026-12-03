@@ -122,6 +122,10 @@ class TestController(o.Tester):
 		person_type = probe.__get_method_signature__('identify')['inputs']['person']['type']
 		person      = person_type(name='Ada')
 
+		assert probe.__is_valid_method__('identify')
+		assert not probe.__is_valid_method__('_hidden')
+		assert not probe.__is_valid_method__('missing')
+		assert not probe.__is_valid_method__('print')
 		assert set(probe.__list_operations__()) == {'identify', 'number', 'command'}
 		assert set(probe.__get_api__()) == {'identify', 'number', 'command'}
 		assert asyncio.run(probe.__invoke__('identify', {'person': person, 'age': 42})) is person
