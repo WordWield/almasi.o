@@ -129,7 +129,7 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 				'default' not in field and field.get('kind') in (None, 'keyword_only')
 				for field in signature['inputs'].values()
 			)
-			is_instance_method = not isinstance(signature['declaration'], (classmethod, staticmethod))
+			is_instance_method = signature['declaration'] == 'instancemethod'
 
 			result = signature['is_async'] and is_instance_method and has_required_named_inputs
 

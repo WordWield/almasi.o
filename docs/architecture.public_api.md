@@ -292,7 +292,8 @@ the supported signature profile and packaging the transport result.
 
 Reflection provides `__is_method__(name)`, `__is_public_method__(name)`
 and `__is_private_method__(name)` as boolean predicates on string attribute
-names. Method signatures always contain the raw `declaration`, boolean `is_async`,
+names. Method signatures always contain the `declaration` string (`instancemethod`,
+`classmethod` or `staticmethod`), boolean `is_async`,
 `inputs` and `output`. These four mandatory fields describe the method
 contract, not its transport representation. See Core's
 architecture.reflection.md for the full contract. Strict and Controller
