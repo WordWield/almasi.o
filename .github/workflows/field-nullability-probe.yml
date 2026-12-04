@@ -1,0 +1,52 @@
+name: 'almasi.o: Original field law probe'
+
+on:
+  push:
+    branches: [experiment/field-nullability]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: 'almasi.o: Original field law (Python 3.11)'
+    runs-on: self-hosted
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: o
+      - uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi
+          ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
+          path: loader
+      - uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.a
+          ref: db954e16af39fe7572d108690be846881ed04ed4
+          path: core
+      - name: Run the original O runtime and report every field-law case
+        shell: bash
+        run: |
+          set -eu
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          work="$(mktemp -d "$RUNNER_TEMP/almasi-field-probe.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          python3.11 -m venv "$work/venv"
+          export PATH="$work/venv/bin:$PATH"
+          export ALMASI_PATH="$work/libraries"
+          python -m pip install ./loader -r ./core/requirements.txt -r ./o/requirements.txt
+          mkdir -p "$ALMASI_PATH"
+          ln -s "$GITHUB_WORKSPACE/o" "$ALMASI_PATH/almasi.o"
+          mkdir "$ALMASI_PATH/almasi.a"
+          cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$ALMASI_PATH/almasi.a/"
+          python -u - <<'PY'
+          import tempfile
+          from types import SimpleNamespace
+          from almasi import o
+          with tempfile.TemporaryDirectory(prefix='o_field_probe_') as directory:
+              type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+              o.start()
+              o.tests.TestFieldNullabilityProbe.run()
+          PY
