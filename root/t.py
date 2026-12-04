@@ -78,7 +78,13 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 		with o.services.Memory.write():
 			field    = self.__class__._.__getattr__(name)
 			old_id   = self.__zone__.get(name, UNDEFINED)
-			child    = o.services.Entity.cast(field.type, value)
+			is_null = value is None or isinstance(value, o.Null)
+
+			if is_null and getattr(field, 'default', UNDEFINED) is None:
+				child = o.T(value)
+			else:
+				child = o.services.Entity.cast(field.type, value)
+
 			child_id = child.id
 			value    = o.services.Entity.value(child_id)
 

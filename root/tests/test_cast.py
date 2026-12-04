@@ -130,6 +130,63 @@ class TestCast(o.Tester):
 		finally:
 			cls._restore_runtime(state)
 
+	# Preserve explicit null independently of the declared field type.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_nullable_fields_preserve_null(cls):
+		state = cls._patch_runtime()
+
+		try:
+			root_name = os.path.basename(state['root'])
+			Child     = o.T.extend(f'NullableChild_{root_name}', name=str)
+			Example   = o.T.extend(
+				f'NullableFields_{root_name}',
+				number=o.F(int, default=None),
+				real=o.F(float, default=None),
+				text=o.F(str, default=None),
+				flag=o.F(bool, default=None),
+				items=o.F(list[int], default=None),
+				mapping=o.F(dict[str, int], default=None),
+				child=o.F(Child, default=None),
+			)
+			values = {
+				'number'  : 7,
+				'real'    : 1.25,
+				'text'    : 'ready',
+				'flag'    : True,
+				'items'   : [1],
+				'mapping' : {'a': 1},
+				'child'   : {'name': 'Ada'},
+			}
+			omitted = Example()
+
+			assert omitted.to_data() == {}
+
+			for name, sample in values.items():
+				assert getattr(omitted, name) is None
+
+				for null in (None, o.Null(None)):
+					obj = Example(**{name: null})
+
+					assert getattr(obj, name) is None
+					assert obj.to_data() == {name: None}
+
+					setattr(obj, name, sample)
+
+					assert obj.to_data() == {name: sample}
+
+					setattr(obj, name, null)
+
+					assert getattr(obj, name) is None
+					assert obj.to_data() == {name: None}
+
+					delattr(obj, name)
+
+					assert getattr(obj, name) is None
+					assert obj.to_data() == {}
+		finally:
+			cls._restore_runtime(state)
+
 	# Keep nested entities intact in shallow representations.
 	# ----------------------------------------------------------------------
 	@classmethod
