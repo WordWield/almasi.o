@@ -43,6 +43,8 @@ other = o.fork('other')
 other.start()
 ```
 
+Each runtime accepts one `start()` attempt; repeated calls raise `RuntimeError`, including after a failed startup. Use a different fork for another ontology or a fresh process to reopen a store.
+
 Each started ontology and fork has separate runtime state, classes, service instances and persistence. Numeric IDs can collide across independent forks; combined observation of independent stores is not guaranteed. Global uniqueness remains deferred. See [architecture.fork.md](architecture.fork.md).
 
 ### Declare data and access the persistent graph

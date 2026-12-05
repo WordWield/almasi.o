@@ -10,11 +10,15 @@
 # ==============================================================================
 
 import os
+from threading import Lock
 
 from almasi import o
+
+
 class Ontology(o.Singleton):
 
-	_multiprocess_enabled = False
+	_start_lock = Lock()  # Serialize startup claims within this ontology.
+	_started    = False   # A claimed startup cannot be repeated, even after failure.
 
 	# ======================================================================
 	# PRIVATE METHODS
@@ -29,14 +33,6 @@ class Ontology(o.Singleton):
 			and os.path.basename(name) == name
 			and '\\' not in name
 		)
-
-	# Reinitialize services that have already completed startup.
-	# ----------------------------------------------------------------------
-	def _initialize_service(self, service, **kwargs):
-		if service.__dict__.get('_is_initialized'):
-			type(service).initialize(service, **kwargs)
-		else:
-			service.initialize(**kwargs)
 
 	# ======================================================================
 	# PUBLIC METHODS
@@ -65,11 +61,17 @@ class Ontology(o.Singleton):
 	# ----------------------------------------------------------------------
 	def start(
 		self,
-		sync         : bool        = False,
-		tree_mode    : bool | None = None,
-		multiprocess : bool        = False,
-		path         : str | None  = None
+		sync         : bool        = False,  # Flush LMDB commits for crash durability.
+		tree_mode    : bool | None = None,   # Select or restore the stored topology.
+		multiprocess : bool        = False,  # Enable host-local change delivery.
+		path         : str | None  = None    # Absolute store path or application default.
 	):
+		with self._start_lock:
+			if not self._started:
+				self._started = True
+			else:
+				raise RuntimeError('Ontology startup can only be attempted once')
+
 		app = o.__app__
 		if app is None:
 			raise RuntimeError('O requires an active Almasi application before start()')
@@ -88,13 +90,9 @@ class Ontology(o.Singleton):
 		if type(multiprocess) is not bool:
 			raise TypeError('multiprocess must be bool')
 
-		is_reconnecting = 'env' in o.services.Memory.__dict__
-
-		if not is_reconnecting:
-			self._initialize_service(o.services.Cache)
-			self._initialize_service(o.services.ObjectChangeQueue)
-
-		self._initialize_service(o.services.Memory, sync=sync)
+		o.services.Cache.initialize()
+		o.services.ObjectChangeQueue.initialize()
+		o.services.Memory.initialize(sync=sync)
 
 		with o.services.Memory.read() as memory:
 			has_mode   = memory.has('system/tree_mode')
@@ -115,12 +113,9 @@ class Ontology(o.Singleton):
 
 		o.TREE_MODE = saved_mode
 
-		self._initialize_service(o.services.Id)
-		self._initialize_service(o.services.Route)
-		self._initialize_service(o.services.Garbage)
-
-		if is_reconnecting:
-			o.services.Cache.invalidate_all()
+		o.services.Id.initialize()
+		o.services.Route.initialize()
+		o.services.Garbage.initialize()
 
 		# Test carriers change the shared Tester class and stay outside fork startup.
 		# ----------------------------------------------------------------------
@@ -131,9 +126,5 @@ class Ontology(o.Singleton):
 		o.services.Entity.ensure_value()
 		o.__cached_names__.add('V')
 
-		if multiprocess and not self._multiprocess_enabled:
-			self._initialize_service(
-				o.services.Transport,
-				path = o.services.Memory.path,
-			)
-			self._multiprocess_enabled = True
+		if multiprocess:
+			o.services.Transport.initialize(path=o.services.Memory.path)

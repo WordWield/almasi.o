@@ -367,9 +367,6 @@ class Memory(o.Singleton):
 	def initialize(self, sync: bool = False):
 		path = os.path.realpath(os.path.join(o.__path__, o.DATA_DIR))
 
-		if 'env' in self.__dict__:
-			self.env.close()
-
 		os.makedirs(os.path.dirname(path), exist_ok=True)
 
 		self.path = path

@@ -11,6 +11,7 @@ import select
 import socket
 import subprocess
 import sys
+import tempfile
 
 from functools      import partial
 from types          import SimpleNamespace
@@ -54,12 +55,27 @@ class TestTransport(o.Tester):
 	# PUBLIC METHODS
 	# ======================================================================
 
-	# Enable IPC for these tests; Transport lives until process exit.
+	# Run IPC tests in their own process so other tests cannot switch its store.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def run(cls):
-		o.start(multiprocess=True)
-		return super().run()
+		if __name__ == '__main__':
+			result = super().run()
+		else:
+			completed = subprocess.run(
+				[sys.executable, os.path.realpath(__file__)],
+				capture_output = True,
+				text           = True,
+				timeout        = 90,
+			)
+			assert completed.returncode == 0, completed.stdout + completed.stderr
+			print(completed.stdout, end='')
+			result = sum(
+				name.startswith('test') and isinstance(member, classmethod)
+				for name, member in cls.__dict__.items()
+			)
+
+		return result
 
 	# A normal O.start() never creates a transport client.
 	# ----------------------------------------------------------------------
@@ -288,4 +304,7 @@ print('UPDATED', flush=True)
 
 
 if __name__ == '__main__':
-	TestTransport.run()
+	with tempfile.TemporaryDirectory(prefix='o_transport_') as directory:
+		type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+		o.start(multiprocess=True)
+		TestTransport.run()

@@ -118,15 +118,15 @@ Almasi provides runtime isolation through forked module globals, type identities
 
 1. Verify that the active Almasi application exists; derive and assign the fork's absolute `DATA_DIR`.
 2. Validate `tree_mode` (only `True`, `False`, or `None`).
-3. Initialize `Cache` and the in-process ObjectChangeQueue worker on first start, then initialize or reopen `Memory` using the selected LMDB path and durability `sync` policy. The existing queue worker is retained on Memory reopen.
+3. Initialize `Cache` and the in-process ObjectChangeQueue worker on first start, then initialize `Memory` using the selected LMDB path and durability `sync` policy.
 4. Read the stored `system/tree_mode` value and establish `o.TREE_MODE`; reject a conflicting explicit mode.
 5. Initialize `Id`, `Route`, and `Garbage`.
 6. Load ontology component classes; leave test-runner helper files outside fork startup.
 7. Ensure the root value through `Entity.ensure_value()` and expose `o.V`.
 
-On a subsequent explicit `start()` call, the Memory environment is reopened and loaded cache state is invalidated. Reopening is not an in-place switch of a live ontology's topology. Treat startup as a lifecycle boundary, not as an ordinary data operation.
+Each runtime accepts exactly one startup attempt. A repeated `start()` raises `RuntimeError` before changing any state, including after a failed first attempt. Use another named fork for another ontology; use a fresh process to reopen the same persistent store.
 
-`multiprocess=False` is the default and does not start the Unix socket transport. `multiprocess=True` enables the shared-host invalidation relay for the current ontology. Once started, Transport remains active until process exit: a later `start(multiprocess=False)` does not disable it. The choice to enable IPC is per fork and independent of LMDB durability `sync`.
+`multiprocess=False` is the default and does not start the Unix socket transport. `multiprocess=True` enables the shared-host invalidation relay for the current ontology. Once started, Transport remains active until process exit. The choice to enable IPC is per fork and independent of LMDB durability `sync`.
 
 ## 7. Topology and durability are per world
 
@@ -144,7 +144,7 @@ The persisted mode is stored in that world's LMDB under `system/tree_mode`.
 
 - `sync=False` is the default: fewer disk flushes, higher throughput, weaker protection against OS/power-loss crashes.
 - `sync=True` asks LMDB to synchronize commits for stronger crash durability.
-- Each world can choose its policy when opened. Changing policy requires an explicit reopening, not a casual mutation of a config value.
+- Each world can choose its policy when opened. Changing policy requires a fresh process reopening the store.
 
 LMDB's transaction guarantees remain distinct from whether a recent committed write survives a power failure. This `sync` parameter is unrelated to [O change notifications](architecture.sync.md), which remain enabled.
 
@@ -165,7 +165,7 @@ This keeps fork branching out of persistence hot paths.
 | Concern | Current contract |
 | --- | --- |
 | Calling `fork(name)` | In-memory allocation only; idempotent by name |
-| Calling `start()` | Opens/creates the chosen LMDB and initializes O |
+| Calling `start()` | Opens/creates the chosen LMDB once; repeats raise RuntimeError |
 | Default world | Canonical `o`, storage under `ontology/default` |
 | Named world | Its own classes, services, cache, and LMDB |
 | Python source and Almasi runtime | Shared implementation |
@@ -181,7 +181,7 @@ A fork is a strong organizational boundary for runtime and persisted ontology st
 
 ## 10. Verification and related architecture
 
-`root/tests/test_fork.py` exercises lazy allocation, repeatable named lookup, independent LMDB paths, service/type isolation, tree-mode separation, repeated startup, and cross-process persistence.
+`root/tests/test_fork.py` exercises lazy allocation, repeatable named lookup, independent LMDB paths, service/type isolation, tree-mode separation, rejection of repeated startup, and cross-process persistence.
 
 The key invariants are: **no disk I/O from fork allocation; each started name maps to its own persistent world; the same name selects the same in-process world.**
 
