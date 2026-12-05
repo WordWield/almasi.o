@@ -8,7 +8,7 @@ on:
 
 jobs:
   compare:
-    if: github.event_name == 'workflow_dispatch' || github.head_ref != 'strict-native-results'
+    if: github.event_name == 'workflow_dispatch' || (github.head_ref != 'strict-native-results' && github.head_ref != 'symmetric-strict-controller')
     name: 'almasi.o: Standard master comparison'
     runs-on: self-hosted
     steps:
@@ -34,14 +34,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: db954e16af39fe7572d108690be846881ed04ed4
+          ref: cb9bf3b5f52a0e414ba579db5011cfdc33857d65
           path: core
 
       - name: Checkout baseline Core
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: db954e16af39fe7572d108690be846881ed04ed4
+          ref: 2393300f421dbcc7125b6d573185fb1a8b6c890a
           path: baseline_core
 
       - name: Prepare isolated local Python

@@ -218,122 +218,70 @@ while `o.Int.validate('42')` raises a validation error.
 native serializer schema, returning the original value on success. It supports
 local definitions and references, boolean schemas, anyOf, not, nullable types,
 objects, required properties, additionalProperties, arrays and minLength.
-It is not a general-purpose JSON Schema implementation. Strict uses the
-prepared method schema directly, including the null schema for None results.
-Deserializer uses the same validator before reconstructing entities.
+It is not a general-purpose JSON Schema implementation. Deserializer uses the same validator before reconstructing entities.
+Strict does not use JSON validation.
 
-## Strict result representation
+## Strict
 
-Core prepares the checked signature through `_prepare_signature(signature)`
-before wrapping a method. The hook returns the prepared signature; Core's
-default returns it unchanged. O extends this hook to attach JSON schemas to
-concrete input and output types, allowing None only as a result. Core alone
-owns method decoration and checked invocation.
-
-
-A public method on `o.base.Strict` declares a concrete O type (or `None`
-for a no-result method). Inputs remain checked O values on ordinary Python
-calls; external inputs are validated before conversion by `__to_o__`.
-This hook accepts native JSON-compatible data or an existing O entity.
-For an O entity, its JSON representation is validated before casting the
-original entity through Entity.cast. A compatible entity retains its identity;
-other valid representations are cast using the existing O conversion rules.
-The hook does not copy or retain a compatible entity: its existing disk ownership
-and lifetime remain unchanged. JSON validation still materializes its data;
-no new O entity is constructed when the type already matches.
-
-The Controller framework hook `__arguments_to_o__(method_name, arguments)` resolves
-the named method's prepared signature and returns a native Python dictionary
-of parameter names to converted O values, ready for `method(**arguments)`.
-The supplied dictionary must contain exactly the declared input names,
-including any declared defaults (no default filling or variadic expansion).
-Missing or extra names raise TypeError before conversion.
-Each value is validated and converted by `__to_o__`, preserving compatible
-O identity. The hook does not invoke the method or grant permission to call it;
-the controller owns exposure and the supported signature profile.
-
-A method may return either an instance of the declared O type (including
-a compatible subtype), or ordinary JSON-compatible Python data that
-satisfies that type's JSON Schema. Ordinary calls preserve the returned
-representation: native values are validated without constructing an O
-entity, and O values retain their identity and undergo the existing type
-check. The transport hook `__from_o__(field, value)` additionally serializes
-O values and validates their external representation; native values are
-validated directly. No output coercion or default filling is performed.
-
-```python
-from almasi import o
-
-class Report(o.base.Strict):
-
-	def count(self) -> o.Int:
-		return 42
-```
-
-A string such as `'42'` violates the integer schema and raises
-TypeError. Non-JSON-serializable values raise
-`TypeError`; non-finite numbers raise `ValueError`. An incompatible O
-instance raises `TypeError` even if its serialized data would fit the schema.
+See [architecture.strict.md](architecture.strict.md) for the checked method
+contract and binary atomic type. Core owns checked execution and O supplies
+the same existing Entity.cast operation for inputs and outputs.
 
 ## Method schemas
 
 `o.JsonSchema.from_fields({'name': o.Str, 'age': o.Int})` returns a closed
-JSON Schema object for required named types, sharing definitions and
-references across fields. It reads type declarations without creating O
-classes or instances. An empty mapping describes an empty object.
+JSON Schema object for named types, sharing definitions across fields.
+It does not allocate O entities. An empty mapping describes an empty object.
 
-On an `o.base.Controller` instance, `__get_method_schema__(method_name)` returns a native
-dictionary with `description` (method docstring or empty string), `inputs`
-(the closed schema of all declared named arguments) and `output` (the
-prepared schema of the direct result, including null for None). All names
-are required, matching `__arguments_to_o__`; the hook does not fill defaults
-or expand variadic arguments. Controllers remain responsible for restricting
-the supported signature profile and packaging the transport result.
+`o.base.Controller.__get_method_schema__(method_name)` returns a dictionary
+containing the method's docstring (description), named inputs and output.
+Schemas are projected on request, not while declaring Strict methods.
+Defaults determine requiredness and nullability. None results have a null
+schema. Types without a JSON representation remain valid Strict declarations;
+a protocol requesting their schema must provide an appropriate representation
+or report that generic JSON Schema is unavailable.
 
 ## Method classification
 
-Reflection provides `__is_method__(name)`, `__is_public_method__(name)`
-and `__is_private_method__(name)` as boolean predicates on string attribute
-names. Method signatures always contain the `declaration` string (`instancemethod`,
-`classmethod` or `staticmethod`), boolean `is_async`,
-`inputs` and `output`. These four mandatory fields describe the method
-contract, not its transport representation. See Core's
-architecture.reflection.md for the full contract. Strict and Controller
-share this classification.
+Reflection owns method discovery and signatures. A signature contains
+declaration, is_async, inputs and output, not a transport schema.
+See Core's architecture.reflection.md.
 
 ## External controllers
 
 `o.base.Controller` inherits `a.ReloadableSingleton` and `o.base.Strict`.
-Its source-backed instances retain singleton identity and the native reload
-lifecycle. Strict remains responsible for ordinary checked calls and individual
-value conversion.
+Its source-backed instances preserve singleton identity and native reload.
 
-- `__list_operations__()` returns a dictionary of exposed names to bound methods.
-  By default these are public application instance methods declared by Controller
-  subclasses, including inherited application methods. Framework and private
-  methods are excluded. Exposed operations must be asynchronous and accept only
-  required named parameters; invalid declarations raise TypeError when the
-  controller subclass is created, before operation discovery or invocation.
-- `__get_api__()` returns a dictionary keyed by operation name, with name,
-  description, inputs and output per operation.
-- `await __invoke__(method_name, arguments)` resolves only exposed operations,
-  converts the exact named argument mapping and returns the ordinary checked
-  result unchanged. Unknown operations raise AttributeError; invalid arguments
-  raise the existing validation errors.
-- `__get_method_schema__` and `__arguments_to_o__` belong to Controller, not
-  Strict. These describe and prepare an operation, not individual values.
+- Public application operations must be asynchronous instance methods with
+  named parameters (ordinary named or keyword-only, not positional-only or
+  variadic). Defaults are allowed. Invalid declarations fail at class creation.
+- Native `__get_method__(name, **attributes)` and
+  `__list_methods__(**attributes)` discover only exposed controller operations,
+  including inherited operations. Private and inherited framework methods are
+  excluded. No additional operation catalog is maintained.
+- `__get_api__()` describes every exposed operation by name.
+- `await __invoke__(method_name, **arguments)` is the only supported operation
+  invocation. The method name is positional-only; named inputs are passed
+  directly to Strict. The result is an O value or None. Unknown names raise
+  AttributeError. Ordinary direct calls to exposed methods fail with RuntimeError.
+- StrictInputError from argument preparation describes the external input.
+  StrictInputError escaping the operation body is an internal execution
+  failure and becomes RuntimeError with the original exception as cause.
+  StrictOutputError retains its distinct result-failure meaning.
 
-Transport specializations may override operation selection. All public method
-declarations of controller subclasses must satisfy the common signature profile;
-`__is_valid_method__(name)` is the overridable classmethod predicate,
-evaluated for public declarations when the subclass is created. It accepts a
-method name and returns bool: public, asynchronous instance methods with
-required named parameters are valid; private or missing methods are not.
-The required named parameter restriction follows from the closed input schema
-and exact argument mapping used by Controller. Coroutine identity comes from
-Reflection, not transport-specific inspection.
-Specializations may extend this predicate through `super()` to impose
-transport-specific restrictions. Non-public declarations are not rejected
-merely because they are not valid external operations.
-Protocol envelopes, serialization, resource subscriptions and routing remain
-the transport's responsibility.
+Example, after starting O:
+
+```python
+class Numbers(o.base.Controller):
+
+	async def double(self, value: o.Int) -> o.Int:
+		return value.to_data() * 2
+
+result = await Numbers().__invoke__('double', value='21')
+assert result.to_data() == 42
+```
+
+`__is_valid_method__(name)` remains the framework predicate through which
+protocol specializations restrict eligible declarations. They own protocol
+metadata, serialization, subscriptions and routing. Controller does not know
+about HTTP or MCP.

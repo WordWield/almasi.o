@@ -78,7 +78,13 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 		with o.services.Memory.write():
 			field    = self.__class__._.__getattr__(name)
 			old_id   = self.__zone__.get(name, UNDEFINED)
-			child    = o.services.Entity.cast(field.type, value)
+			is_null = value is None or isinstance(value, o.Null)
+
+			if is_null and getattr(field, 'default', UNDEFINED) is None:
+				child = o.T(value)
+			else:
+				child = o.services.Entity.cast(field.type, value)
+
 			child_id = child.id
 			value    = o.services.Entity.value(child_id)
 
@@ -302,6 +308,21 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 	# ======================================================================
 	# PUBLIC METHODS
 	# ======================================================================
+
+	# Resolve the immediate persistent owner of an instance in tree mode.
+	# ----------------------------------------------------------------------
+	@property
+	def parent(
+		self
+	) -> 'o.T | None':
+		if o.TREE_MODE:
+			with o.services.Memory.read() as memory:
+				parent_id = memory.get(f'tree/parents/{self.id}', None)
+				parent    = o.services.Entity.get(parent_id) if parent_id is not None else None
+		else:
+			raise ValueError('Parent is only defined in tree mode')
+
+		return parent
 
 	# Drop class (with subclasses and instances) or single instance
 	# ----------------------------------------------------------------------

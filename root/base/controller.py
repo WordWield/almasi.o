@@ -2,14 +2,15 @@
 # CONTROLLER
 # ==============================================================================
 # PURPOSE:
-# Expose and execute typed operations independently of their transport.
+# Publish typed operations and own the boundary of external invocation.
 #
 # RESPONSIBILITY BOUNDARIES:
-# Owns: Operation selection, external signatures and invocation.
-# Delegates: Type validation and individual value conversion to Strict.
+# Owns: External operation membership, invocation and failure classification.
+# Delegates: Discovery to Reflection, casting to Strict and schemas to JsonSchema.
 # ==============================================================================
 
-from inspect import getdoc
+from functools import wraps
+from inspect   import getdoc, signature as inspect_signature
 
 from almasi import a, o
 
@@ -38,78 +39,76 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 		else:
 			raise TypeError('Invalid controller declaration: ' + ', '.join(invalid))
 
-	# Discover the public application operations available to external callers.
+	# Restrict native reflection to externally declared controller operations.
 	# ----------------------------------------------------------------------
-	def __list_operations__(self):
-		operations = {}
+	def __get_method__(
+		self,
+		name,          # Name of the operation to resolve.
+		**attributes   # Required declaration metadata.
+	):
+		method = super().__get_method__(name, **attributes)
 
-		for method in self.__list_methods__():
-			method_name = method.__name__
-			owner       = next(base for base in type(self).__mro__ if method_name in vars(base))
+		if method is not None and not self.__is_valid_method__(name):
+			method = None
 
-			if issubclass(owner, Controller) and owner is not Controller:
-				operations[method_name] = method
-
-		return operations
+		return method
 
 	# Describe the exposed API without transport-specific envelopes.
 	# ----------------------------------------------------------------------
 	def __get_api__(self):
 		return {
-			name: {'name': name, **self.__get_method_schema__(name)}
-			for name in self.__list_operations__()
+			method.__name__: {'name': method.__name__, **self.__get_method_schema__(method.__name__)}
+			for method in self.__list_methods__()
 		}
 
-	# Invoke an exposed operation with validated external arguments.
+	# Invoke an exposed operation through its existing checked execution.
 	# ----------------------------------------------------------------------
 	async def __invoke__(
 		self,
 		method_name: str,  # Name of the exposed operation.
-		arguments  : dict  # External values by declared parameter name.
+		/,
+		**arguments        # External values by declared parameter name.
 	):
-		operations = self.__list_operations__()
+		method = self.__get_method__(method_name)
 
-		if method_name in operations:
-			result = await operations[method_name](**self.__arguments_to_o__(method_name, arguments))
+		if method is not None:
+			operation = method.__wrapped__
+			signature = self.__get_method_signature__(method_name)
+			bound     = self._cast_arguments(inspect_signature(operation).bind, signature, (self,), arguments)
+
+			try:
+				output = await operation(*bound.args, **bound.kwargs)
+			except a.exceptions.StrictInputError as error:
+				raise RuntimeError(str(error)) from error
+
+			result = self._cast_output(signature, output)
 		else:
 			controller_name = a.String.camel_to_snake(type(self).__name__)
 			raise AttributeError(f'Unknown controller method: {controller_name}.{method_name}')
 
 		return result
 
-	# Describe a method's named inputs and direct result independently of transport.
+	# Describe a method only when its external representation is requested.
 	# ----------------------------------------------------------------------
 	def __get_method_schema__(
 		self,
 		method_name: str  # Name of the declared checked method.
 	) -> dict:
-		signature = self.__get_method_signature__(method_name)
+		method = self.__get_method__(method_name)
 
-		return {
-			'description' : getdoc(getattr(self, method_name)) or '',
-			'inputs'      : o.JsonSchema.from_fields({
-				name: field['type']
-				for name, field in signature['inputs'].items()
-			}),
-			'output'      : signature['output']['jsonschema']
-		}
+		if method is not None:
+			signature = self.__get_method_signature__(method_name)
+			inputs    = self._get_input_schema(signature['inputs'])
+			data_type = signature['output']['type']
+			output    = {'type': 'null'} if data_type is type(None) else o.JsonSchema(data_type)
 
-	# Convert external arguments to the declared O types of a method.
-	# ----------------------------------------------------------------------
-	def __arguments_to_o__(
-		self,
-		method_name: str,  # Name of the declared method.
-		arguments  : dict  # Argument values by parameter name.
-	) -> dict:
-		inputs = self.__get_method_signature__(method_name)['inputs']
-
-		if inputs.keys() == arguments.keys():
 			result = {
-				name: self.__to_o__(field, arguments[name])
-				for name, field in inputs.items()
+				'description' : getdoc(method) or '',
+				'inputs'      : inputs,
+				'output'      : output,
 			}
 		else:
-			raise TypeError('Unexpected or missing arguments')
+			raise AttributeError(f'Unknown controller method: {method_name}')
 
 		return result
 
@@ -123,14 +122,51 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 		result = False
 
 		if cls.__is_public_method__(name):
-			signature = cls.__get_method_signature__(name)
+			owner = next(base for base in cls.__mro__ if name in vars(base))
 
-			has_required_named_inputs = all(
-				'default' not in field and field.get('kind') in (None, 'keyword_only')
-				for field in signature['inputs'].values()
-			)
-			is_instance_method = signature['declaration'] == 'instancemethod'
+			if owner is not Controller and issubclass(owner, Controller):
+				signature = cls.__get_method_signature__(name)
 
-			result = signature['is_async'] and is_instance_method and has_required_named_inputs
+				has_named_inputs = all(
+					field.get('kind') in (None, 'keyword_only')
+					for field in signature['inputs'].values()
+				)
+				is_instance_method = signature['declaration'] == 'instancemethod'
+
+				result = signature['is_async'] and is_instance_method and has_named_inputs
 
 		return result
+
+	# ======================================================================
+	# PRIVATE METHODS
+	# ======================================================================
+
+	# Prevent direct operation calls while retaining their reflection metadata.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def _decorate_method(cls, method, signature):
+		@wraps(method)
+		async def exposed(*args, **kwargs):
+			raise RuntimeError('Controller operations must be invoked through __invoke__')
+
+		exposed.__signature__ = signature
+
+		return exposed
+
+	# Project named inputs and their existing default semantics without O writes.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _get_input_schema(fields):
+		types = {
+			name: field['type'] | None if field.get('default', o.Undefined) is None else field['type']
+			for name, field in fields.items()
+		}
+		schema   = o.JsonSchema.from_fields(types)
+		required = [name for name, field in fields.items() if field.get('default', o.Undefined) is o.Undefined]
+
+		if required:
+			schema['required'] = required
+		else:
+			schema.pop('required', None)
+
+		return schema
