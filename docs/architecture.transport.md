@@ -35,8 +35,7 @@ The service derives the daemon script path from its own `__file__` with `os.path
 `o.start()` defaults to **in-process only**: it does not initialize `Transport` or launch the daemon. `o.start(multiprocess=True)` activates IPC for that ontology after ObjectChangeQueue, `Memory` and ontology classes are ready. The first client starts the daemon if its Unix socket is absent. A nonblocking OS file lock prevents simultaneous processes from creating competing relays. Other clients connect to that same socket.
 
 Once enabled in a process, Transport remains active for the application lifetime.
-A subsequent `o.start(multiprocess=False)` does **not** disable an already
-running Transport. There is no `Transport.close()` or `atexit` shutdown hook;
+Repeated `o.start()` calls raise `RuntimeError`; transport policy is fixed at startup. There is no `Transport.close()` or `atexit` shutdown hook;
 its receiver worker is a daemon thread. Each O fork enables IPC independently.
 
 The daemon stops approximately three seconds after the final client disconnects. It is a normal subprocess, not a second O ontology or an Almasi service. The socket directory defaults to a private directory named `o-transport-<uid>` beneath `tempfile.gettempdir()`. `O_TRANSPORT_DIR` may specify a shared, private directory for a deployment; it must be owned by the calling UID and inaccessible to group/other users.

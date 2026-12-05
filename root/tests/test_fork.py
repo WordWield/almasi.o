@@ -80,8 +80,30 @@ OnlyAlice = alice.T.extend('OnlyAlice', value=int)
 assert alice.T.OnlyAlice is OnlyAlice
 assert not hasattr(bob.T, 'OnlyAlice')
 
-alice.start()
-assert alice.services.Memory.get('test/owner') == 'alice'
+root = alice.V
+path = alice.services.Memory.path
+data_dir = alice.DATA_DIR
+entities = alice.services.Cache.entities
+alice.V.data = {'x': 10}
+item = alice.V.data
+
+for options in ({}, {'path': os.path.join(directory, 'rejected')}, {'multiprocess': True}):
+	try:
+		alice.start(**options)
+		assert False, 'Repeated startup succeeded'
+	except RuntimeError as error:
+		assert 'only be attempted once' in str(error)
+
+	assert alice.V is root
+	assert alice.V.data is item
+	assert alice.V.data['x'] == 10
+	assert alice.services.Memory.path == path
+	assert alice.DATA_DIR == data_dir
+	assert alice.services.Cache.entities is entities
+	assert alice.services.Memory.get('test/owner') == 'alice'
+	assert alice.services.Transport._connection is None
+
+assert not os.path.exists(os.path.join(directory, 'rejected'))
 
 # Shared read tracking remains usable while multiple forks are active.
 # ----------------------------------------------------------------------

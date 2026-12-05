@@ -1,31 +1,30 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
-Typed O Controller, native validation and Core reflection/reload changes.
-Measured candidate O: 64de861174ebc57e179edd3feaba5a66cde17d34
-Baseline O: 54c1861d7cd3eee441fd9810b4e3f2acd9813893
-Candidate Core: 2c32fd3128d412a055878c24ccc48c1ecbfb36c0
-Baseline Core: 118a357f2f83d9b8aa5fd178e82feaaee35135dd
-Almasi Loader (both): 42f45c8912ea48e07797378a94b159ad78a4bb11
-Measured: 2026-12-03 UTC
-Run: https://github.com/WordWield/almasi.o/actions/runs/47002966122/job/143900331474
+Single-start ontology lifecycle; identical Core and Loader for both revisions.
+Measured candidate O: adb15c5d879091d0d83b9ce0847893fb99d931f9
+Baseline O: e24e57f11d9a9c6815daf93690b82e5ff1409dac
+Core (both): db954e16af39fe7572d108690be846881ed04ed4
+Loader (both): 42f45c8912ea48e07797378a94b159ad78a4bb11
+Measured: 2026-12-05 UTC
+Run: https://github.com/WordWield/almasi.o/actions/runs/47490455720/job/145581763293
 Python 3.11; self-hosted macOS runner.
 Expanded graph workload, five alternating rounds of 1000 operations per revision.
 Medians in microseconds per iteration; lower is better.
 
 | Operation | Before (us/op) | After (us/op) | Delta |
 |---|---:|---:|---:|
-| list_getitem | 0.619 | 0.496 | -19.8% |
-| list_setitem | 54.177 | 55.512 | +2.5% |
-| dict_getitem | 0.869 | 0.903 | +3.8% |
-| dict_setitem | 58.968 | 57.988 | -1.7% |
-| object_attr_get | 0.039 | 0.037 | -5.0% |
-| object_attr_set | 122.470 | 118.654 | -3.1% |
-| object_create | 141.303 | 136.403 | -3.5% |
-| define | 135.182 | 124.421 | -8.0% |
+| list_getitem | 0.484 | 0.479 | -1.0% |
+| list_setitem | 54.789 | 53.068 | -3.1% |
+| dict_getitem | 0.989 | 0.960 | -3.0% |
+| dict_setitem | 58.343 | 57.364 | -1.7% |
+| object_attr_get | 0.037 | 0.036 | -0.6% |
+| object_attr_set | 123.754 | 122.970 | -0.6% |
+| object_create | 141.065 | 140.512 | -0.4% |
+| define | 128.719 | 126.597 | -1.6% |
 
-Subsequent test-only correction updates the obsolete reload resource attribute.
-Runtime code and dependency revisions remain unchanged.
-No new measurement is claimed for the test-only or documentation amendment.
+No measured regressions; largest improvement: list_setitem -3.1%.
+Native tests: 58 suites, 566 methods passed on Python 3.11 and 3.13.
+Only this measurement record is amended after the verified revision.
 
 HISTORICAL NOTES (before per-commit policy)
 ----------------------------------------------------------------------
