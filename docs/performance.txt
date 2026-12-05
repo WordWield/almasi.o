@@ -1,32 +1,36 @@
-DRAFT REVIEW NOTICE: Combined Strict/Controller and single-start candidate measurements are pending the final coordinated benchmark. The results below describe the previously measured master, not this candidate. Replace this notice and latest results with fresh measurements before merging.
-
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
-Single-start ontology lifecycle; identical Core and Loader for both revisions.
-Measured candidate O: adb15c5d879091d0d83b9ce0847893fb99d931f9
-Baseline O: e24e57f11d9a9c6815daf93690b82e5ff1409dac
-Core (both): db954e16af39fe7572d108690be846881ed04ed4
+Combined Strict/Controller, Bytes, tree parent access and single-start ontology lifecycle with integrated Core Thread/Future and View.
+Measured candidate O: c0926472b5ee2e71ca656d1c0094fe45331ee8f4
+Baseline O: cb8aa9c302b341c38497978e30cdbf4216d1a063
+Candidate Core: cb9bf3b5f52a0e414ba579db5011cfdc33857d65
+Baseline Core: 2393300f421dbcc7125b6d573185fb1a8b6c890a
 Loader (both): 42f45c8912ea48e07797378a94b159ad78a4bb11
 Measured: 2026-12-05 UTC
-Run: https://github.com/WordWield/almasi.o/actions/runs/47490455720/job/145581763293
-Python 3.11; self-hosted macOS runner.
+Run: https://github.com/WordWield/almasi.o/actions/runs/47545768374/job/145753917602
+Python 3.11.14; self-hosted macOS runner.
 Expanded graph workload, five alternating rounds of 1000 operations per revision.
 Medians in microseconds per iteration; lower is better.
 
 | Operation | Before (us/op) | After (us/op) | Delta |
 |---|---:|---:|---:|
-| list_getitem | 0.484 | 0.479 | -1.0% |
-| list_setitem | 54.789 | 53.068 | -3.1% |
-| dict_getitem | 0.989 | 0.960 | -3.0% |
-| dict_setitem | 58.343 | 57.364 | -1.7% |
-| object_attr_get | 0.037 | 0.036 | -0.6% |
-| object_attr_set | 123.754 | 122.970 | -0.6% |
-| object_create | 141.065 | 140.512 | -0.4% |
-| define | 128.719 | 126.597 | -1.6% |
+| list_getitem | 0.480 | 0.483 | +0.6% |
+| list_setitem | 52.005 | 51.911 | -0.2% |
+| dict_getitem | 0.942 | 0.870 | -7.6% |
+| dict_setitem | 55.907 | 55.948 | +0.1% |
+| object_attr_get | 0.036 | 0.036 | -0.1% |
+| object_attr_set | 117.108 | 116.865 | -0.2% |
+| object_create | 134.918 | 135.294 | +0.3% |
+| define | 123.145 | 123.669 | +0.4% |
 
-No measured regressions; largest improvement: list_setitem -3.1%.
-Native tests: 58 suites, 566 methods passed on Python 3.11 and 3.13.
-Only this measurement record is amended after the verified revision.
+Largest measured improvement: dict_getitem -7.6%.
+Largest measured regression: list_getitem +0.6%. Other deltas are within 0.4%.
+Small differences do not establish a systematic performance change.
+Native CI passed on Python 3.11 and 3.13:
+https://github.com/WordWield/almasi.o/actions/runs/47545768251
+The finalization amends the benchmark-trigger commit to record these actual
+results and restore the deferred trigger. Runtime code and dependency pins
+remain identical to the measured candidate.
 
 HISTORICAL NOTES (before per-commit policy)
 ----------------------------------------------------------------------
