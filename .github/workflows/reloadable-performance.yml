@@ -2,6 +2,12 @@ name: O ReloadableModule benchmark
 
 on:
   pull_request:
+    paths:
+      - '**/*.py'
+      - '**/*.js'
+      - '**/*.ts'
+      - '**/*.cjs'
+      - '**/*.mjs'
     branches: [master]
   workflow_dispatch:
 
