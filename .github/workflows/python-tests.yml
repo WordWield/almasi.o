@@ -2,8 +2,36 @@ name: O Python tests
 
 on:
   push:
+    paths-ignore:
+      - '*.md'
+      - '*.mdx'
+      - 'docs/**/*.md'
+      - 'docs/**/*.mdx'
+      - 'docs/**/*.rst'
+      - 'docs/**/*.txt'
+      - 'docs/**/*.svg'
+      - 'docs/**/*.png'
+      - 'docs/**/*.jpg'
+      - 'docs/**/*.jpeg'
+      - 'docs/**/*.webp'
+      - 'docs/**/*.gif'
+      - 'docs/**/*.pdf'
     branches: [master, split-core]
   pull_request:
+    paths-ignore:
+      - '*.md'
+      - '*.mdx'
+      - 'docs/**/*.md'
+      - 'docs/**/*.mdx'
+      - 'docs/**/*.rst'
+      - 'docs/**/*.txt'
+      - 'docs/**/*.svg'
+      - 'docs/**/*.png'
+      - 'docs/**/*.jpg'
+      - 'docs/**/*.jpeg'
+      - 'docs/**/*.webp'
+      - 'docs/**/*.gif'
+      - 'docs/**/*.pdf'
     branches: [master, split-inner-outer-changes]
   workflow_dispatch:
 
