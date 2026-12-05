@@ -2,8 +2,20 @@ name: O Python tests
 
 on:
   push:
+    paths:
+      - '**/*.py'
+      - '**/*.js'
+      - '**/*.ts'
+      - '**/*.cjs'
+      - '**/*.mjs'
     branches: [master]
   pull_request:
+    paths:
+      - '**/*.py'
+      - '**/*.js'
+      - '**/*.ts'
+      - '**/*.cjs'
+      - '**/*.mjs'
     branches: [master]
   workflow_dispatch:
 
