@@ -40,14 +40,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: cb9bf3b5f52a0e414ba579db5011cfdc33857d65
+          ref: b7dde8937e9527f9a473bc57a5939312934863bb
           path: core
 
       - name: Checkout baseline Core
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: 2393300f421dbcc7125b6d573185fb1a8b6c890a
+          ref: b7dde8937e9527f9a473bc57a5939312934863bb
           path: baseline_core
 
       - name: Prepare isolated local Python

@@ -302,6 +302,49 @@ print('UPDATED', flush=True)
 			memory.unset(key, owner_id)
 
 
+	# Preserve the final committed deletion across normal child-process exit.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_exit_delivery(cls):
+		o.V.transport_exit_probe = {'participant': 'active'}
+		branch   = o.V.transport_exit_probe
+		received = a.Future()
+		resource = a.Resource({branch.id})
+		o.services.ObjectChangeQueue._queue.flush()
+		assert branch['participant'] == 'active'
+		resource.subscribe(partial(cls._publish_exit, received))
+
+		script = '''
+import sys
+from types import SimpleNamespace
+from almasi import o
+
+type(o).__app__ = SimpleNamespace(__lib_path__=sys.argv[1])
+o.start(multiprocess=True)
+del o.V.transport_exit_probe['participant']
+'''
+		try:
+			result = subprocess.run(
+				[sys.executable, '-c', script, o.__app__.__lib_path__],
+				capture_output = True,
+				text           = True,
+				timeout        = 15
+			)
+			assert result.returncode == 0, result.stdout + result.stderr
+			received.get_result(timeout=5)
+			assert 'participant' not in branch
+		finally:
+			resource.unsubscribe()
+			del o.V.transport_exit_probe
+
+	# Deliver a single observation without claiming ownership of the producer.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _publish_exit(received, changes):
+		if not received.is_done():
+			received.set_result(changes)
+
+
 
 if __name__ == '__main__':
 	with tempfile.TemporaryDirectory(prefix='o_transport_') as directory:
