@@ -1,36 +1,34 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
-Combined Strict/Controller, Bytes, tree parent access and single-start ontology lifecycle with integrated Core Thread/Future and View.
-Measured candidate O: c0926472b5ee2e71ca656d1c0094fe45331ee8f4
-Baseline O: cb8aa9c302b341c38497978e30cdbf4216d1a063
-Candidate Core: cb9bf3b5f52a0e414ba579db5011cfdc33857d65
-Baseline Core: 2393300f421dbcc7125b6d573185fb1a8b6c890a
+Normal-exit O invalidation barrier; no change to read or write hot paths.
+Measured candidate O: 1febeee177b821e06fb511027c333c77b62ae6e9
+Baseline O: 63e9cd5ecdf6b70a2cd5cb9040ee6c6c48a76da8
+Core (both): b7dde8937e9527f9a473bc57a5939312934863bb
 Loader (both): 42f45c8912ea48e07797378a94b159ad78a4bb11
-Measured: 2026-12-05 UTC
-Run: https://github.com/WordWield/almasi.o/actions/runs/47545768374/job/145753917602
+Measured: 2026-12-06 UTC
+Run: https://github.com/WordWield/almasi.o/actions/runs/47592342060/job/145901364278
 Python 3.11.14; self-hosted macOS runner.
 Expanded graph workload, five alternating rounds of 1000 operations per revision.
 Medians in microseconds per iteration; lower is better.
 
 | Operation | Before (us/op) | After (us/op) | Delta |
 |---|---:|---:|---:|
-| list_getitem | 0.480 | 0.483 | +0.6% |
-| list_setitem | 52.005 | 51.911 | -0.2% |
-| dict_getitem | 0.942 | 0.870 | -7.6% |
-| dict_setitem | 55.907 | 55.948 | +0.1% |
-| object_attr_get | 0.036 | 0.036 | -0.1% |
-| object_attr_set | 117.108 | 116.865 | -0.2% |
-| object_create | 134.918 | 135.294 | +0.3% |
-| define | 123.145 | 123.669 | +0.4% |
+| list_getitem | 0.513 | 0.519 | +1.1% |
+| list_setitem | 85.986 | 59.600 | -30.7% |
+| dict_getitem | 0.948 | 0.922 | -2.7% |
+| dict_setitem | 92.247 | 64.044 | -30.6% |
+| object_attr_get | 0.039 | 0.039 | +0.8% |
+| object_attr_set | 193.210 | 147.242 | -23.8% |
+| object_create | 223.018 | 166.676 | -25.3% |
+| define | 192.854 | 162.921 | -15.5% |
 
-Largest measured improvement: dict_getitem -7.6%.
-Largest measured regression: list_getitem +0.6%. Other deltas are within 0.4%.
-Small differences do not establish a systematic performance change.
+Substantial sample spread; no causal performance improvement is claimed.
+The change is confined to normal multiprocess exit, which these operation
+timings do not measure. Largest measured regression +1.1%.
 Native CI passed on Python 3.11 and 3.13:
-https://github.com/WordWield/almasi.o/actions/runs/47545768251
-The finalization amends the benchmark-trigger commit to record these actual
-results and restore the deferred trigger. Runtime code and dependency pins
-remain identical to the measured candidate.
+https://github.com/WordWield/almasi.o/actions/runs/47592342087
+Final candidate incorporates these measured results without altering runtime
+or dependency revisions.
 
 HISTORICAL NOTES (before per-commit policy)
 ----------------------------------------------------------------------

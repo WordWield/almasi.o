@@ -35,8 +35,12 @@ The service derives the daemon script path from its own `__file__` with `os.path
 `o.start()` defaults to **in-process only**: it does not initialize `Transport` or launch the daemon. `o.start(multiprocess=True)` activates IPC for that ontology after ObjectChangeQueue, `Memory` and ontology classes are ready. The first client starts the daemon if its Unix socket is absent. A nonblocking OS file lock prevents simultaneous processes from creating competing relays. Other clients connect to that same socket.
 
 Once enabled in a process, Transport remains active for the application lifetime.
-Repeated `o.start()` calls raise `RuntimeError`; transport policy is fixed at startup. There is no `Transport.close()` or `atexit` shutdown hook;
-its receiver worker is a daemon thread. Each O fork enables IPC independently.
+Repeated `o.start()` calls raise `RuntimeError`; transport policy is fixed at startup. There is no public Transport.close(). Its receiver worker is a daemon thread.
+Each multiprocess ontology registers its existing change-queue barrier at
+normal interpreter exit, after successful transport initialization. This
+drains submissions preceding that barrier, including final committed deletions.
+Applications must finish writes and their observation callbacks must return
+without depending on already stopped execution destinations.
 
 The daemon stops approximately three seconds after the final client disconnects. It is a normal subprocess, not a second O ontology or an Almasi service. The socket directory defaults to a private directory named `o-transport-<uid>` beneath `tempfile.gettempdir()`. `O_TRANSPORT_DIR` may specify a shared, private directory for a deployment; it must be owned by the calling UID and inaccessible to group/other users.
 
@@ -72,7 +76,9 @@ contents; access to LMDB is controlled separately.
   pre-commit fallback.
 - Delivery is asynchronous and **not durable**. Reconnection prompts a full
   invalidation (`null` on the wire / `None` in Python), but there is no
-  persistent replay or exactly-once guarantee. Events may be lost on process exit.
+  persistent replay or exactly-once guarantee. Normal interpreter exit drains
+  the local change queue; peer reception remains asynchronous. Abrupt exit,
+  disconnected transport and writes after the final barrier may lose hints.
 - Subscription semantics are defined by Core Resource. Critical
   remote cache invalidation failures cause the ObjectChangeQueue worker to log and
   terminate the process with exit code `1` rather than retain stale data.

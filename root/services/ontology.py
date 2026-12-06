@@ -9,6 +9,7 @@
 # Delegates: Storage to Memory and multiprocess notifications to Transport.
 # ==============================================================================
 
+import atexit
 import os
 from threading import Lock
 
@@ -128,3 +129,4 @@ class Ontology(o.Singleton):
 
 		if multiprocess:
 			o.services.Transport.initialize(path=o.services.Memory.path)
+			atexit.register(o.services.ObjectChangeQueue.__flush__)
