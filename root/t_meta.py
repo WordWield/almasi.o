@@ -131,6 +131,11 @@ class TMeta(type(o.TReloadableModule)):
 
 		return self
 
+	# Iterate the persisted instances selected by this ontology type.
+	# ----------------------------------------------------------------------
+	def __iter__(cls):
+		return iter(o.Selection(cls))
+
 	# Load and return subclasses
 	# ----------------------------------------------------------------------
 	def __subclasses__(cls):

@@ -95,6 +95,53 @@ Reading `employee.finance.salary` after retrieving `employee` from a collection 
 
 A collection can contain references, and tree mode imposes additional ownership restrictions. The tracking identity model is the same for graph and tree ontologies; topology-specific mutations still require tests. See [tree_mode.md](tree_mode.md).
 
+## Deterministic selection
+
+After starting the ontology, use `o.Selection(*candidates)` to capture a
+materialized set of identities. Each argument can be an O type (all persisted
+instances of that type and its descendants), an individual O node, an integer
+ID in this ontology, another Selection, or an iterable of O nodes/IDs.
+A class supplied inside an iterable or by ID selects the class node itself.
+A persistent O collection passed directly selects that collection node;
+pass `iter(collection)` to select its contents if they are O nodes.
+An empty constructor produces an empty selection. `o.Selection(o.T)`
+selects persisted instances across the type hierarchy.
+
+```python
+selection = o.Selection(Employee, employee)
+result = (
+	selection
+	.filter(lambda item: item.finance.salary > 100000)
+	.filter(lambda item: item.finance.salary < 300000)
+)
+
+ids = result.ids
+nodes = list(result)
+assert len(result) == len(ids)
+
+ids = {item.id for item in Employee if item.finance.salary > 100000}
+```
+
+`ids` is a frozenset of ontology IDs with no ordering guarantee.
+Iteration resolves the original entities in the owning ontology. Class
+iteration uses the same type-membership semantics as Selection.
+`filter(predicate)` invokes an ordinary Python callable on each selected
+node, returns a new Selection of the same concrete Python class, and
+does not mutate the input. Predicate exceptions propagate. There is no
+query language, expression analysis, optimizer, or independent cache.
+
+Membership is captured at construction, not automatically recomputed.
+Objects are live, not historical copies. Invalid candidate IDs and
+iteration over deleted members raise LookupError; unsupported candidates
+raise TypeError. Raw integer IDs are interpreted in the receiving ontology;
+do not combine identities from independent forks.
+
+Construct and filter inside an existing read-tracking scope when a
+controller needs recomputation. Type enumeration, existence checks and
+ordinary field reads use existing observation boundaries. Selection is
+a result value, not a subscription or a persistent O entity. Consumers
+retain it separately from a Resource and own its lifetime.
+
 ## Read dependencies and committed write notifications
 
 `a.services.Tracker.track_reads(resource=None)` collects read-owner IDs into the yielded Resource on successful exit. The independent `track_writes(resource=None)` scope records committed local owner IDs. Write-owner IDs are supplied explicitly by O at persistence boundaries and delivered by ObjectChangeQueue and ObjectManager. These are distinct mechanisms; their identities must agree for a reactive result to become invalidated correctly.
