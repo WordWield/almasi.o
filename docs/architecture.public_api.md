@@ -124,7 +124,8 @@ ids = {item.id for item in Employee if item.finance.salary > 100000}
 
 `ids` is a frozenset of ontology IDs with no ordering guarantee.
 Iteration resolves the original entities in the owning ontology. Class
-iteration uses the same type-membership semantics as Selection.
+iteration discovers instances directly, without constructing a Selection.
+Selection materializes membership from that same native type iteration.
 `filter(predicate)` invokes an ordinary Python callable on each selected
 node, returns a new Selection of the same concrete Python class, and
 does not mutate the input. Predicate exceptions propagate. There is no
@@ -132,7 +133,9 @@ query language, expression analysis, optimizer, or independent cache.
 
 Membership is captured at construction, not automatically recomputed.
 Objects are live, not historical copies. Invalid candidate IDs and
-iteration over deleted members raise LookupError; unsupported candidates
+iteration over deleted members raise LookupError. Combining existing
+selections copies their captured IDs, even if a member was subsequently
+deleted. Unsupported candidates
 raise TypeError. Raw integer IDs are interpreted in the receiving ontology;
 do not combine identities from independent forks.
 

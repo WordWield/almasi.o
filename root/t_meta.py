@@ -131,10 +131,25 @@ class TMeta(type(o.TReloadableModule)):
 
 		return self
 
-	# Iterate the persisted instances selected by this ontology type.
+	# Iterate the canonical persisted instances of this type and its descendants.
 	# ----------------------------------------------------------------------
 	def __iter__(cls):
-		return iter(o.Selection(cls))
+		entity = o.services.Entity
+
+		if entity.exists(cls.id):
+			pending = [entity.get(cls.id)]
+			visited = {cls.id}
+
+			while pending:
+				node_type = pending.pop()
+				yield from node_type.__instances__()
+
+				for subclass in node_type.__subclasses__():
+					if subclass.id not in visited and entity.exists(subclass.id):
+						visited.add(subclass.id)
+						pending.append(entity.get(subclass.id))
+		else:
+			raise LookupError(f'Selected type is missing: {cls.id}')
 
 	# Load and return subclasses
 	# ----------------------------------------------------------------------
@@ -169,10 +184,7 @@ class TMeta(type(o.TReloadableModule)):
 				names.add(name)
 
 		for name in names:
-			instance = cls.__read__(name)
-
-			if instance is not None:
-				yield instance
+			yield getattr(cls, name)
 
 	# Resolve nearest public parent
 	# ----------------------------------------------------------------------

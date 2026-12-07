@@ -14,6 +14,8 @@ from almasi import o
 
 class Selection(o.Module):
 
+	ids = None  # Captured immutable membership for composition and iteration.
+
 	# ======================================================================
 	# FRAMEWORK METHODS
 	# ======================================================================
@@ -28,7 +30,7 @@ class Selection(o.Module):
 
 		for candidate in candidates:
 			if isinstance(candidate, o.TMeta):
-				self._collect_instances(candidate, ids)
+				ids.update(node.id for node in candidate)
 			elif isinstance(candidate, o.Selection):
 				ids.update(candidate.ids)
 			elif isinstance(candidate, o.T) or type(candidate) is int:
@@ -45,13 +47,10 @@ class Selection(o.Module):
 	# ----------------------------------------------------------------------
 	def __iter__(self):
 		for node_id in self.ids:
-			if o.services.Entity.exists(node_id):
-				node = o.services.Entity.get(node_id)
+			node = o.services.Entity.get(node_id) if o.services.Entity.exists(node_id) else o.Undefined
 
-				if node is not o.Undefined:
-					yield node
-				else:
-					raise LookupError(f'Selected node is missing: {node_id}')
+			if node is not o.Undefined:
+				yield node
 			else:
 				raise LookupError(f'Selected node is missing: {node_id}')
 
@@ -63,19 +62,6 @@ class Selection(o.Module):
 	# ======================================================================
 	# PRIVATE METHODS
 	# ======================================================================
-
-	# Collect persisted instances of a type and its persisted descendants.
-	# ----------------------------------------------------------------------
-	def _collect_instances(self, candidate, ids):
-		self._get_id(candidate)
-		pending = [candidate]
-
-		while pending:
-			node_type = pending.pop()
-
-			if o.services.Entity.exists(node_type.id):
-				ids.update(node.id for node in node_type.__instances__())
-				pending.extend(node_type.__subclasses__())
 
 	# Validate identities against this selection's ontology.
 	# ----------------------------------------------------------------------

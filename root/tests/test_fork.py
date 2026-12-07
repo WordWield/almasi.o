@@ -47,6 +47,7 @@ import sys
 import time
 
 from types import SimpleNamespace
+from unittest import TestCase
 
 from almasi import a, o
 
@@ -113,6 +114,11 @@ with a.services.Tracker.track_reads() as resource:
 	assert item.value == 7
 
 assert item.id in resource.observed_ids
+assert list(alice.Selection(OnlyAlice))[0] is item
+
+for candidate in (item, OnlyAlice, alice.Selection(item), [item]):
+	with TestCase().assertRaises(TypeError):
+		bob.Selection(candidate)
 '''
 
 		with tempfile.TemporaryDirectory(prefix='o_fork_') as directory:

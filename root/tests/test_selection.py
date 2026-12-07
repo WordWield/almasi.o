@@ -48,6 +48,10 @@ class TestSelection(o.Tester):
 			assert o.Selection().ids == frozenset()
 			assert o.Selection([Base]).ids == {Base.id}
 			assert {node.id for node in Base} == {first.id, second.id}
+			assert next(Base.__instances__()) is first
+			assert next(Child.__instances__()) is second
+			assert all(o.services.Entity.get(node.id) is node for node in Base)
+			assert o.Selection(selection).ids == selection.ids
 		finally:
 			cls._restore_runtime(state)
 
@@ -119,6 +123,8 @@ class TestSelection(o.Tester):
 
 			first.drop()
 
+			assert o.Selection(selection).ids == {first.id}
+
 			with TestCase().assertRaises(LookupError):
 				list(selection)
 
@@ -130,6 +136,37 @@ class TestSelection(o.Tester):
 		finally:
 			cls._restore_runtime(state)
 
+
+	# Discover newly created descendants without retaining dropped type identities.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_type_iteration(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Base = o.T.extend('SelectionHierarchy')
+
+			with a.services.Tracker.track_reads() as reads:
+				assert list(Base) == []
+
+			assert Base.id in reads.observed_ids
+
+			Child = Base.extend('SelectionHierarchyChild')
+			Leaf  = Child.extend('SelectionHierarchyLeaf')
+			leaf  = Leaf()
+
+			assert list(Base)[0] is leaf
+			assert list(Child)[0] is leaf
+			assert o.Selection(Base, Child, Leaf).ids == {leaf.id}
+
+			Child.drop()
+
+			assert list(Base) == []
+
+			with TestCase().assertRaises(LookupError):
+				list(Child)
+		finally:
+			cls._restore_runtime(state)
 
 if __name__ == '__main__':
 	TestSelection.run()
