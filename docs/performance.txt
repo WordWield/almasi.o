@@ -1,34 +1,48 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
-Normal-exit O invalidation barrier; no change to read or write hot paths.
-Measured candidate O: 1febeee177b821e06fb511027c333c77b62ae6e9
-Baseline O: 63e9cd5ecdf6b70a2cd5cb9040ee6c6c48a76da8
+Deterministic Selection and canonical instance enumeration (PR #40).
+Measured candidate O: bb12f963214f70e87c2fe6cbdf9ee1b37c008c78
+Baseline O: f1c587b61c443c4dbff1548998811a378171365e
 Core (both): b7dde8937e9527f9a473bc57a5939312934863bb
 Loader (both): 42f45c8912ea48e07797378a94b159ad78a4bb11
-Measured: 2026-12-06 UTC
-Run: https://github.com/WordWield/almasi.o/actions/runs/47592342060/job/145901364278
+Measured: 2026-12-07 UTC
+Run: https://github.com/WordWield/almasi.o/actions/runs/47935792177/attempts/2
+Job: https://github.com/WordWield/almasi.o/actions/runs/47935792177/job/147037454875
 Python 3.11.14; self-hosted macOS runner.
-Expanded graph workload, five alternating rounds of 1000 operations per revision.
+Expanded graph workload, five alternating rounds of 1000 iterations per revision.
 Medians in microseconds per iteration; lower is better.
 
 | Operation | Before (us/op) | After (us/op) | Delta |
 |---|---:|---:|---:|
-| list_getitem | 0.513 | 0.519 | +1.1% |
-| list_setitem | 85.986 | 59.600 | -30.7% |
-| dict_getitem | 0.948 | 0.922 | -2.7% |
-| dict_setitem | 92.247 | 64.044 | -30.6% |
-| object_attr_get | 0.039 | 0.039 | +0.8% |
-| object_attr_set | 193.210 | 147.242 | -23.8% |
-| object_create | 223.018 | 166.676 | -25.3% |
-| define | 192.854 | 162.921 | -15.5% |
+| list_getitem | 0.521 | 0.502 | -3.6% |
+| list_setitem | 56.061 | 57.491 | +2.6% |
+| dict_getitem | 0.920 | 0.893 | -2.9% |
+| dict_setitem | 61.097 | 58.495 | -4.3% |
+| object_attr_get | 0.038 | 0.037 | -3.7% |
+| object_attr_set | 129.367 | 132.482 | +2.4% |
+| object_create | 165.212 | 146.301 | -11.4% |
+| define | 135.264 | 134.738 | -0.4% |
 
-Substantial sample spread; no causal performance improvement is claimed.
-The change is confined to normal multiprocess exit, which these operation
-timings do not measure. Largest measured regression +1.1%.
-Native CI passed on Python 3.11 and 3.13:
-https://github.com/WordWield/almasi.o/actions/runs/47592342087
-Final candidate incorporates these measured results without altering runtime
-or dependency revisions.
+The first run overlapped native CI and showed large apparent regressions.
+The repeat ran after native CI finished; no concurrent workflow was observed
+in the checked Almasi repositories during the repeat. Largest measured
+regression +2.6%; no substantial regression reproduced. Sample spread prevents
+attributing the apparent improvements in standard workloads to this change.
+
+Targeted instance enumeration diagnostics (Python 3.11.14; seven alternating
+rounds of 1000 structured nodes, ten warm enumerations per round):
+- Direct cache versus generic getattr, cold: 4.767 versus 16.306 us/node.
+- Direct cache versus generic getattr, warm: 1.448 versus 5.364 us/node.
+- Both preserve canonical identity for 1000/1000 nodes cold and warm.
+- Separate old implementation versus getattr experiment: old cold 4.780,
+  old warm 4.292 us/node; old warm identity 0/1000.
+https://github.com/WordWield/almasi.o/actions/runs/47934924313
+https://github.com/WordWield/almasi.o/actions/runs/47934211943
+
+Native CI passed all 61 suites (606 methods) on each Python 3.11 and 3.13:
+https://github.com/WordWield/almasi.o/actions/runs/47935792284
+This uses the pinned Core above, not the newer Core master.
+The documentation-only record does not change the measured runtime or dependencies.
 
 HISTORICAL NOTES (before per-commit policy)
 ----------------------------------------------------------------------

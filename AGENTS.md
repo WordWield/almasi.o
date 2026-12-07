@@ -10,25 +10,20 @@ This file is the sole authority for code style. Do not rely on copies in chats, 
 
 If the canonical file cannot be retrieved, report that limitation and do not claim compliance. Re-read the canonical file for each new code task rather than assuming previously retrieved rules are still current.
 
-## Performance record in every commit
+## Performance record before merge
 
-Every commit to O, including documentation, test and refactoring commits, must
-update `docs/performance.txt` with freshly measured performance test results
-for the code and dependencies being committed.
+Every change merged into O must have fresh results from the complete standard
+O performance benchmark against the final candidate runtime and dependencies.
 
-- Run the complete standard O performance benchmark against the final runtime
-  code before committing. Record all operation timings, not just improvements.
-- Replace the latest results section with the actual new measurements. Keep
-  the historical record in Git; do not append a new section for every commit.
+- Intermediate commits and open pull requests do not require a benchmark or
+  changes to `docs/performance.txt`. Run native correctness tests on the PR.
+- Before merging, run the complete standard O performance benchmark and
+  replace the latest results in `docs/performance.txt` with actual measurements.
 - Record the benchmark configuration, Python version, Almasi dependency
-  revision, and the date and run reference where available. Compare with a
-  compatible baseline and identify regressions.
-- Never reuse stale numbers, invent timings, or change measured values merely
-  to make a diff. Each commit must have its own run, even when rounded values
-  happen to be equal.
-- If execution is only available in CI, benchmark the candidate and include
-  its results in the final commit (amend or squash the candidate as needed);
-  do not create an endless chain of benchmark-only follow-up commits.
-- If a fresh run cannot be obtained, report the blocker and do not present
-  the commit as satisfying this rule.
-
+  revision, date and run reference where available. Compare with a compatible
+  baseline and identify regressions.
+- Keep the historical record in Git. Never reuse stale numbers or invent timings.
+- If execution is available only in CI, benchmark the final candidate and
+  incorporate its results into the PR before merging. Documentation-only
+  recording of that run does not require another benchmark.
+- If a fresh run cannot be obtained, report the blocker and do not merge.

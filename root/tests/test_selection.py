@@ -1,0 +1,195 @@
+# ==============================================================================
+# TEST SELECTION
+# ==============================================================================
+# PURPOSE:
+# Verify deterministic composition over original persistent O identities.
+#
+# RESPONSIBILITY BOUNDARIES:
+# Owns: Selection regression checks.
+# Delegates: Isolated storage setup to O's existing test infrastructure.
+# ==============================================================================
+
+from unittest import TestCase
+
+from almasi import a, o
+
+
+class TestSelection(o.Tester):
+
+	RUNTIME_PREFIX = 'o_selection_'  # Isolate persistent selection fixtures.
+
+	# ======================================================================
+	# PUBLIC METHODS
+	# ======================================================================
+
+	# Combine types, nodes, IDs, iterables and selections into one identity set.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_membership(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Base  = o.T.extend('SelectionBase', value=int)
+			Child = Base.extend('SelectionChild')
+			Other = o.T.extend('SelectionOther', value=int)
+
+			first  = Base(value=1)
+			second = Child(value=2)
+			third  = Other(value=3)
+			atom   = o.Str('selection atom')
+
+			selection = o.Selection(Base, third, first.id, (node for node in [atom, Base]), o.Selection(second))
+			expected  = {first.id, second.id, third.id, atom.id, Base.id}
+
+			assert selection.ids == expected
+			assert len(selection) == len(expected)
+			assert {node.id for node in selection} == expected
+			assert all(o.services.Entity.get(node.id) is node for node in selection)
+			assert o.Selection().ids == frozenset()
+			assert o.Selection([Base]).ids == {Base.id}
+			assert {node.id for node in Base} == {first.id, second.id}
+			assert next(Base.__instances__()) is first
+			assert next(Child.__instances__()) is second
+			assert all(o.services.Entity.get(node.id) is node for node in Base)
+			assert o.Selection(selection).ids == selection.ids
+		finally:
+			cls._restore_runtime(state)
+
+	# Preserve input membership and the extension type through successive filters.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_filter(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Model = o.T.extend('SelectionFilter', value=int)
+			first = Model(value=1)
+			second = Model(value=2)
+			third = Model(value=3)
+
+			Extended  = type('ExtendedSelection', (o.Selection,), {})
+			selection = Extended(Model)
+			filtered  = selection.filter(lambda node: node.value > 1).filter(lambda node: node.value < 3)
+
+			assert type(filtered) is Extended
+			assert filtered.ids == {second.id}
+			assert list(filtered)[0] is second
+			assert selection.ids == {first.id, second.id, third.id}
+			assert selection.filter(lambda node: False).ids == frozenset()
+
+			with TestCase().assertRaises(ZeroDivisionError):
+				selection.filter(lambda node: 1 / 0)
+		finally:
+			cls._restore_runtime(state)
+
+	# Track membership and predicate reads through existing observation boundaries.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_observation(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Model = o.T.extend('SelectionObserved', value=int)
+			item  = Model(value=1)
+
+			with a.services.Tracker.track_reads() as reads:
+				assert not o.Selection(Model).filter(lambda node: node.value > 2)
+
+			assert {Model.id, item.id} <= reads.observed_ids
+
+			with a.services.Tracker.track_writes() as writes:
+				item.value = 3
+
+			assert reads.observed_ids & writes.observed_ids
+			assert o.Selection(Model).filter(lambda node: node.value > 2).ids == {item.id}
+		finally:
+			cls._restore_runtime(state)
+
+	# Keep captured membership fixed and reject identities that no longer exist.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_snapshot(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Model = o.T.extend('SelectionSnapshot')
+			first = Model()
+
+			selection = o.Selection(Model)
+			second    = Model()
+
+			assert selection.ids == {first.id}
+			assert o.Selection(Model).ids == {first.id, second.id}
+
+			first.drop()
+
+			assert o.Selection(selection).ids == {first.id}
+
+			with TestCase().assertRaises(LookupError):
+				list(selection)
+
+			with TestCase().assertRaises(TypeError):
+				o.Selection('not a node')
+
+			with TestCase().assertRaises(TypeError):
+				o.Selection([True])
+		finally:
+			cls._restore_runtime(state)
+
+	# Discover newly created descendants without retaining dropped type identities.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_type_iteration(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Base = o.T.extend('SelectionHierarchy')
+
+			with a.services.Tracker.track_reads() as reads:
+				assert list(Base) == []
+
+			assert Base.id in reads.observed_ids
+
+			Child = Base.extend('SelectionHierarchyChild')
+			Leaf  = Child.extend('SelectionHierarchyLeaf')
+			leaf  = Leaf()
+
+			assert list(Base)[0] is leaf
+			assert list(Child)[0] is leaf
+			assert o.Selection(Base, Child, Leaf).ids == {leaf.id}
+
+			Child.drop()
+
+			assert list(Base) == []
+
+			with TestCase().assertRaises(LookupError):
+				list(Child)
+		finally:
+			cls._restore_runtime(state)
+
+	# Resolve uncached instances once and retain their canonical identity.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_cold_iteration(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Model = o.T.extend('SelectionCold', value=int)
+			first = Model(value=1)
+
+			o.services.Cache.unregister(first)
+
+			loaded = next(Model.__instances__())
+
+			assert loaded is not first
+			assert loaded.id == first.id
+			assert loaded.value == 1
+			assert o.services.Entity.get(loaded.id) is loaded
+			assert next(Model.__instances__()) is loaded
+			assert next(iter(Model)) is loaded
+		finally:
+			cls._restore_runtime(state)
+
+
+if __name__ == '__main__':
+	TestSelection.run()
