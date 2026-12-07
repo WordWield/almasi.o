@@ -136,7 +136,6 @@ class TestSelection(o.Tester):
 		finally:
 			cls._restore_runtime(state)
 
-
 	# Discover newly created descendants without retaining dropped type identities.
 	# ----------------------------------------------------------------------
 	@classmethod
@@ -167,6 +166,30 @@ class TestSelection(o.Tester):
 				list(Child)
 		finally:
 			cls._restore_runtime(state)
+
+	# Resolve uncached instances once and retain their canonical identity.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_cold_iteration(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Model = o.T.extend('SelectionCold', value=int)
+			first = Model(value=1)
+
+			o.services.Cache.unregister(first)
+
+			loaded = next(Model.__instances__())
+
+			assert loaded is not first
+			assert loaded.id == first.id
+			assert loaded.value == 1
+			assert o.services.Entity.get(loaded.id) is loaded
+			assert next(Model.__instances__()) is loaded
+			assert next(iter(Model)) is loaded
+		finally:
+			cls._restore_runtime(state)
+
 
 if __name__ == '__main__':
 	TestSelection.run()

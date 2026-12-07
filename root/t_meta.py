@@ -183,8 +183,15 @@ class TMeta(type(o.TReloadableModule)):
 			if o.TMeta.is_instance_version(name):
 				names.add(name)
 
+		entities = o.services.Cache.entities
+
 		for name in names:
-			yield getattr(cls, name)
+			instance = entities.get(f'{cls.__proto__}.{name}')
+
+			if instance is None:
+				instance = cls.__read__(name)
+
+			yield instance
 
 	# Resolve nearest public parent
 	# ----------------------------------------------------------------------
