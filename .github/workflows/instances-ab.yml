@@ -61,14 +61,14 @@ jobs:
           cp -a baseline_core/a.py baseline_core/lib baseline_core/root baseline_core/plugins baseline_core/requirements.txt "$CI_ROOT/before/almasi.a/"
           cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/after/almasi.a/"
 
-      - name: Restore only the old instances implementation in the control
+      - name: Compare direct canonical cache resolution in the control
         run: |
           python - <<'PY'
           import os
           filename = os.path.join('before', 'root', 't_meta.py')
           with open(filename) as stream:
               source = stream.read()
-          old = "\tdef __instances__(cls):\n\t\tnames = set()\n\n\t\tfor key in cls.__zone__.keys():\n\t\t\tname = key.split('.')[0]\n\n\t\t\tif o.TMeta.is_instance_version(name):\n\t\t\t\tnames.add(name)\n\n\t\tfor name in names:\n\t\t\tinstance = cls.__read__(name)\n\n\t\t\tif instance is not None:\n\t\t\t\tyield instance\n"
+          old = "\tdef __instances__(cls):\n\t\tnames = set()\n\n\t\tfor key in cls.__zone__.keys():\n\t\t\tname = key.split('.')[0]\n\n\t\t\tif o.TMeta.is_instance_version(name):\n\t\t\t\tnames.add(name)\n\n\t\tentities = o.services.Cache.entities\n\n\t\tfor name in names:\n\t\t\tinstance = entities.get(f'{cls.__proto__}.{name}')\n\n\t\t\tif instance is None:\n\t\t\t\tinstance = cls.__read__(name)\n\n\t\t\tyield instance\n"
           new = "\tdef __instances__(cls):\n\t\tnames = set()\n\n\t\tfor key in cls.__zone__.keys():\n\t\t\tname = key.split('.')[0]\n\n\t\t\tif o.TMeta.is_instance_version(name):\n\t\t\t\tnames.add(name)\n\n\t\tfor name in names:\n\t\t\tyield getattr(cls, name)\n"
           assert source.count(new) == 1
           with open(filename, 'w') as stream:
@@ -104,11 +104,11 @@ jobs:
                   samples[variant].append(values)
           for variant in variants:
               assert all(value['cold_canonical'] == size and value['count'] == size for value in samples[variant])
-          assert all(value['warm_identity'] == 0 for value in samples['before'])
+          assert all(value['warm_identity'] == size for value in samples['before'])
           assert all(value['warm_identity'] == size for value in samples['after'])
           for metric in ('cold_us_per_node', 'warm_us_per_node'):
               before, after = (statistics.median(value[metric] for value in samples[variant]) for variant in variants)
-              print(f'{metric}: old={before:.6f}, new={after:.6f}, delta={(after/before-1)*100:+.2f}%')
+              print(f'{metric}: direct={before:.6f}, getattr={after:.6f}, delta={(after/before-1)*100:+.2f}%')
           for variant in variants:
               print(f'{variant} identity: cold={size}/{size}, warm={min(value["warm_identity"] for value in samples[variant])}/{size}')
           PY
