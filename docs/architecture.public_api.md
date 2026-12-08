@@ -115,14 +115,18 @@ result = (
 	.filter(lambda item: item.finance.salary < 300000)
 )
 
-ids = result.ids
-nodes = list(result)
+ids = list(result.ids)
+nodes = list(result.nodes)
 assert len(result) == len(ids)
 
 ids = {item.id for item in Employee if item.finance.salary > 100000}
 ```
 
-`ids` is a frozenset of ontology IDs with no ordering guarantee.
+`ids` returns a fresh iterator over captured ontology IDs with no ordering
+guarantee. `nodes` returns a fresh iterator over the same original entities;
+`iter(selection)` is equivalent to `selection.nodes`. Use `set(selection.ids)`
+for set comparisons, or `list(selection.ids)` for materialization. Membership
+is private and is not exposed for mutation.
 Iteration resolves the original entities in the owning ontology. Class
 iteration discovers instances directly, without constructing a Selection.
 Selection materializes membership from that same native type iteration.
