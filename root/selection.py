@@ -14,7 +14,7 @@ from almasi import o
 
 class Selection(o.Module):
 
-	ids = None  # Captured immutable membership for composition and iteration.
+	_members = None  # Private captured identities, never mutated after construction.
 
 	# ======================================================================
 	# FRAMEWORK METHODS
@@ -41,7 +41,7 @@ class Selection(o.Module):
 			else:
 				raise TypeError('Expected O selection candidates')
 
-		self.ids = frozenset(ids)
+		self._members = ids
 
 	# Resolve the original entities without retaining a second object cache.
 	# ----------------------------------------------------------------------
@@ -57,7 +57,7 @@ class Selection(o.Module):
 	# Report the number of captured identities without resolving entities.
 	# ----------------------------------------------------------------------
 	def __len__(self):
-		return len(self.ids)
+		return len(self._members)
 
 	# ======================================================================
 	# PRIVATE METHODS
@@ -78,9 +78,26 @@ class Selection(o.Module):
 
 		return result
 
+	# Retain validated identities in the representation owned by this selection.
+	# ----------------------------------------------------------------------
+	def _retain(self, ids):
+		return set(ids)
+
 	# ======================================================================
 	# PUBLIC METHODS
 	# ======================================================================
+
+	# Traverse captured identities without exposing the membership container.
+	# ----------------------------------------------------------------------
+	@property
+	def ids(self):
+		return iter(self._members)
+
+	# Traverse original ontology entities through the native iterator.
+	# ----------------------------------------------------------------------
+	@property
+	def nodes(self):
+		return iter(self)
 
 	# Retain matching identities without changing the input selection.
 	# ----------------------------------------------------------------------
@@ -88,4 +105,7 @@ class Selection(o.Module):
 		self,
 		predicate  # Python callable receiving each selected O node.
 	):
-		return type(self)(node for node in self if predicate(node))
+		result = type(self)()
+		result._members = self._retain(self._get_id(node) for node in self if predicate(node))
+
+		return result

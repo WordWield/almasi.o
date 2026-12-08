@@ -41,17 +41,24 @@ class TestSelection(o.Tester):
 			selection = o.Selection(Base, third, first.id, (node for node in [atom, Base]), o.Selection(second))
 			expected  = {first.id, second.id, third.id, atom.id, Base.id}
 
-			assert selection.ids == expected
+			assert set(selection.ids) == expected
 			assert len(selection) == len(expected)
+			assert set(selection.ids) == set(selection.ids)
+			assert selection.ids is not selection.ids
+			assert selection.nodes is not selection.nodes
+			assert list(selection.nodes) == list(selection)
+			with TestCase().assertRaises(AttributeError):
+				selection.ids = expected
+
 			assert {node.id for node in selection} == expected
 			assert all(o.services.Entity.get(node.id) is node for node in selection)
-			assert o.Selection().ids == frozenset()
-			assert o.Selection([Base]).ids == {Base.id}
+			assert set(o.Selection().ids) == frozenset()
+			assert set(o.Selection([Base]).ids) == {Base.id}
 			assert {node.id for node in Base} == {first.id, second.id}
 			assert next(Base.__instances__()) is first
 			assert next(Child.__instances__()) is second
 			assert all(o.services.Entity.get(node.id) is node for node in Base)
-			assert o.Selection(selection).ids == selection.ids
+			assert set(o.Selection(selection).ids) == set(selection.ids)
 		finally:
 			cls._restore_runtime(state)
 
@@ -72,10 +79,10 @@ class TestSelection(o.Tester):
 			filtered  = selection.filter(lambda node: node.value > 1).filter(lambda node: node.value < 3)
 
 			assert type(filtered) is Extended
-			assert filtered.ids == {second.id}
+			assert set(filtered.ids) == {second.id}
 			assert list(filtered)[0] is second
-			assert selection.ids == {first.id, second.id, third.id}
-			assert selection.filter(lambda node: False).ids == frozenset()
+			assert set(selection.ids) == {first.id, second.id, third.id}
+			assert set(selection.filter(lambda node: False).ids) == frozenset()
 
 			with TestCase().assertRaises(ZeroDivisionError):
 				selection.filter(lambda node: 1 / 0)
@@ -101,7 +108,7 @@ class TestSelection(o.Tester):
 				item.value = 3
 
 			assert reads.observed_ids & writes.observed_ids
-			assert o.Selection(Model).filter(lambda node: node.value > 2).ids == {item.id}
+			assert set(o.Selection(Model).filter(lambda node: node.value > 2).ids) == {item.id}
 		finally:
 			cls._restore_runtime(state)
 
@@ -118,12 +125,12 @@ class TestSelection(o.Tester):
 			selection = o.Selection(Model)
 			second    = Model()
 
-			assert selection.ids == {first.id}
-			assert o.Selection(Model).ids == {first.id, second.id}
+			assert set(selection.ids) == {first.id}
+			assert set(o.Selection(Model).ids) == {first.id, second.id}
 
 			first.drop()
 
-			assert o.Selection(selection).ids == {first.id}
+			assert set(o.Selection(selection).ids) == {first.id}
 
 			with TestCase().assertRaises(LookupError):
 				list(selection)
@@ -156,7 +163,7 @@ class TestSelection(o.Tester):
 
 			assert list(Base)[0] is leaf
 			assert list(Child)[0] is leaf
-			assert o.Selection(Base, Child, Leaf).ids == {leaf.id}
+			assert set(o.Selection(Base, Child, Leaf).ids) == {leaf.id}
 
 			Child.drop()
 
