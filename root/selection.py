@@ -9,7 +9,7 @@
 # Delegates: Type discovery and entity resolution to O, predicates to Python.
 # ==============================================================================
 
-from almasi import o
+from almasi import a, o
 
 
 class Selection(o.Module):
@@ -98,6 +98,11 @@ class Selection(o.Module):
 	@property
 	def nodes(self):
 		return iter(self)
+
+	# Observe the selected identities through an independent Core Resource.
+	# ----------------------------------------------------------------------
+	def to_resource(self):
+		return a.Resource(self.ids)
 
 	# Retain matching identities without changing the input selection.
 	# ----------------------------------------------------------------------

@@ -9,7 +9,8 @@
 # Delegates: Isolated storage setup to O's existing test infrastructure.
 # ==============================================================================
 
-from unittest import TestCase
+from unittest      import TestCase
+from unittest.mock import Mock
 
 from almasi import a, o
 
@@ -110,6 +111,53 @@ class TestSelection(o.Tester):
 			assert reads.observed_ids & writes.observed_ids
 			assert set(o.Selection(Model).filter(lambda node: node.value > 2).ids) == {item.id}
 		finally:
+			cls._restore_runtime(state)
+
+	# Observe exactly the captured IDs without subscribing or changing membership.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_to_resource(cls):
+		service = o.services.ObjectChangeQueue
+		service._queue.flush()
+		state    = cls._patch_runtime()
+		resource = a.Resource()
+		received = Mock()
+
+		try:
+			Model = o.T.extend('SelectionResource', value=int)
+			first = Model(value=1)
+
+			selection = o.Selection(Model)
+			resource  = selection.to_resource()
+			other     = selection.to_resource()
+			second    = Model(value=2)
+			service._queue.flush()
+
+			assert isinstance(resource, a.Resource)
+			assert resource is not other
+			assert resource.observed_ids == other.observed_ids == {first.id}
+			assert resource.callback is None
+			assert other.callback is None
+			assert o.Selection().to_resource().observed_ids == set()
+
+			resource.subscribe(received)
+			second.value = 3
+			service._queue.flush()
+			received.assert_not_called()
+
+			first.value = 4
+			service._queue.flush()
+			received.assert_called_once_with({first.id: a.DataManager.CHANGED})
+			assert set(selection.ids) == {first.id}
+			assert other.callback is None
+
+			resource.unsubscribe()
+			first.value = 5
+			service._queue.flush()
+			received.assert_called_once_with({first.id: a.DataManager.CHANGED})
+		finally:
+			resource.unsubscribe()
+			service._queue.flush()
 			cls._restore_runtime(state)
 
 	# Keep captured membership fixed and reject identities that no longer exist.
