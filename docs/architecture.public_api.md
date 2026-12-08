@@ -146,8 +146,24 @@ do not combine identities from independent forks.
 Construct and filter inside an existing read-tracking scope when a
 controller needs recomputation. Type enumeration, existence checks and
 ordinary field reads use existing observation boundaries. Selection is
-a result value, not a subscription or a persistent O entity. Consumers
-retain it separately from a Resource and own its lifetime.
+a result value, not a subscription or a persistent O entity.
+`selection.to_resource()` returns a fresh, inactive `a.Resource` observing
+exactly the captured IDs (including an empty set). It does not subscribe,
+re-evaluate selection membership, observe future instances or modify the
+selection. Each Resource has an independent subscription lifetime.
+
+```python
+resource = selection.to_resource()
+resource.subscribe(print)
+try:
+	# Perform application work with the selected nodes.
+	print(list(selection.nodes))
+finally:
+	resource.unsubscribe()
+```
+
+For changing type membership, use the existing read-tracking scope around
+selection construction, which records the relevant class identities.
 
 ## Read dependencies and committed write notifications
 
