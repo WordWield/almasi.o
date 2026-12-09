@@ -24,7 +24,7 @@ generic root o.T are not accepted. Use None as the return declaration of a
 no-result operation.
 
 Core binds arguments, applies defaults and invokes the same class hook
-`__cast_in__(cls, annotation, value)` for each input and the result. O delegates
+`__cast__(cls, annotation, value)` for each input and the result. O delegates
 conversion to `o.services.Entity.cast(annotation, value)`. Compatible O values
 retain identity, other values follow the same casting rules as fields and
 collections. Native results become O entities; None results remain None.

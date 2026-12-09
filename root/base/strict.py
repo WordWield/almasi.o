@@ -21,9 +21,9 @@ class Strict(a.base.Strict):
 	# Convert both arguments and results using the same ontology cast.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def __cast_in__(cls, annotation, value):
+	def __cast__(cls, annotation, value):
 		if annotation is type(None):
-			result = super().__cast_in__(annotation, value)
+			result = super().__cast__(annotation, value)
 		elif value is not o.Undefined and (value is not None or issubclass(annotation, o.Null)):
 			try:
 				result = o.services.Entity.cast(annotation, value)
