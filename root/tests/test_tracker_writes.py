@@ -71,7 +71,7 @@ class TestTrackerWrites(o.Tester):
 				memory.set('tracker/writes/one', 1, 101)
 				memory.set('tracker/writes/one', 2, 101)
 				memory.set('tracker/writes/two', 3, 202)
-				assert writes.observed_ids == set()
+				assert writes.observed_ids == {101, 202}
 
 			assert writes.observed_ids == {101, 202}
 		finally:
@@ -138,7 +138,7 @@ class TestTrackerWrites(o.Tester):
 
 					assert pending.observed_ids == set()
 
-				assert writes.observed_ids == set()
+				assert writes.observed_ids == {401, 402}
 
 			assert writes.observed_ids == {401, 402}
 		finally:

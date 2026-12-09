@@ -54,7 +54,7 @@ class TestController(o.Tester):
 		assert probe.__get_method__('print') is None
 
 		assert {method.__name__ for method in probe.__list_methods__()} == {
-			'identify', 'number', 'command', 'defaulted', 'nested', 'invalid_output', 'binary'
+			'identify', 'observed', 'number', 'command', 'defaulted', 'nested', 'invalid_output', 'binary'
 		}
 
 		with a.services.Tracker.track_writes() as changes:
@@ -76,6 +76,34 @@ class TestController(o.Tester):
 				assert True
 			else:
 				assert False, name
+
+	# Exclude bound inputs while retaining dependencies on independent state.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_observed_invocation(cls):
+		probe = o.tests.ControllerProbe
+		o.V.controller_observed = o.Int(19)
+
+		value    = o.Int(23)
+		resource = a.Resource()
+
+		try:
+			result = asyncio.run(probe.__invoke__('observed', resource, value=value))
+
+			assert result.to_data() == 42
+			assert value.id not in resource.observed_ids
+			assert result.id not in resource.observed_ids
+			assert o.V.controller_observed.id in resource.observed_ids
+			assert not resource.is_paused
+			assert resource.callback is None
+
+			previous = resource.observed_ids.copy()
+			result   = asyncio.run(probe.__invoke__('observed', resource, value='23'))
+
+			assert result.to_data() == 42
+			assert resource.observed_ids == previous
+		finally:
+			del o.V.controller_observed
 
 	# Distinguish external arguments from the operation's internal execution.
 	# ----------------------------------------------------------------------
