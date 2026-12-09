@@ -828,3 +828,98 @@ else:
 			worker.kill()
 			worker.communicate(timeout=15)
 ''')
+
+	# Show why a committed-write lock and unchanged Strong Cache cannot
+	# authorize collection after another thread materializes a cold root.
+	# ----------------------------------------------------------------------
+	def test_monitor_cold_materialization_witness(self):
+		self._run('''
+import os
+import subprocess
+import sys
+
+from queue import Queue
+from threading import Event
+from types import SimpleNamespace
+
+from almasi import o
+from collector import Collector
+
+
+directory = sys.argv[1]
+manifest  = os.path.join(directory, 'cold-root.txt')
+
+type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+o.start(path=os.path.join(directory, 'ontology'))
+
+if len(sys.argv) == 3:
+	node = o.List([81])
+
+	with open(manifest, 'w', encoding='utf-8') as stream:
+		stream.write(str(node.id))
+else:
+	child = subprocess.run(
+		[sys.executable, '-c', sys.orig_argv[2], directory, 'worker'],
+		capture_output=True, text=True, timeout=15,
+	)
+
+	assert child.returncode == 0, child.stdout + child.stderr
+
+	with open(manifest, encoding='utf-8') as stream:
+		identifier = int(stream.read())
+
+	proto = o.services.Id.get(identifier)
+	cache = o.services.Cache.entities
+
+	assert identifier not in cache
+	assert o.services.Memory.has(proto)
+
+	captured = Event()
+	acquired = Event()
+	results  = Queue()
+
+	def collect_after_snapshot(sample):
+		o.services.Monitor.unsubscribe(collect_after_snapshot)
+
+		with o.services.Memory.write():
+			roots = {
+				key for key, entity in cache.items()
+				if type(key) is int and not isinstance(entity, type)
+			}
+
+			assert identifier not in roots
+			captured.set()
+			assert acquired.wait(10)
+			assert identifier in cache
+
+			removed = Collector.collect(roots)
+
+		results.put(removed)
+
+	o.services.Monitor.subscribe(collect_after_snapshot)
+
+	try:
+		assert captured.wait(10)
+
+		# An LMDB writer is already open on the Monitor thread.
+		# A cold reader still materializes the existing native object.
+		# --------------------------------------------------------------
+		node = o.services.Entity.get(identifier)
+
+		assert node[0] == 81
+		assert cache[identifier] is node
+
+		acquired.set()
+		removed = results.get(timeout=15)
+	finally:
+		acquired.set()
+		o.services.Monitor.unsubscribe(collect_after_snapshot)
+
+	# This is a negative witness. The registry still contains a real
+	# live wrapper although its committed instance record is gone.
+	# --------------------------------------------------------------
+	assert identifier in removed
+	assert cache[identifier] is node
+	assert not o.services.Memory.has(proto)
+	assert not o.services.Memory.has(f'ids/{identifier}')
+''')

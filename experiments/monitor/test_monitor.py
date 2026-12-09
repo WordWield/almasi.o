@@ -248,3 +248,91 @@ finally:
 			)
 
 			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+	# Verify cancellation during delivery, independent observations and actual
+	# worker termination without inspecting the Monitor's private state.
+	# ----------------------------------------------------------------------
+	def test_subscription_boundaries(self):
+		source = '''
+import sys
+
+from queue import Queue
+from threading import Event, current_thread
+from types import SimpleNamespace
+
+from almasi import o
+
+type(o).__app__ = SimpleNamespace(__lib_path__=sys.argv[1])
+o.start()
+
+monitor   = o.services.Monitor
+entered   = Queue()
+released  = Event()
+cancelled = Event()
+observed  = Queue()
+
+def block(sample):
+	sample['transaction_id'] = -1
+	entered.put(current_thread())
+	assert released.wait(10)
+	monitor.unsubscribe(block)
+
+def reject(sample):
+	cancelled.set()
+
+def receive(sample):
+	observed.put((current_thread(), sample))
+	monitor.unsubscribe(receive)
+
+monitor.subscribe(block, frequency=1000)
+
+try:
+	worker = entered.get(timeout=10)
+
+	monitor.subscribe(reject, frequency=1000)
+	monitor.unsubscribe(reject)
+	monitor.unsubscribe(reject)
+
+	monitor.subscribe(receive, frequency=1000)
+
+	released.set()
+
+	thread, sample = observed.get(timeout=10)
+
+	assert thread is worker
+	assert sample['transaction_id'] >= 0
+
+	worker.join(10)
+
+	assert not worker.is_alive()
+	assert not cancelled.is_set()
+finally:
+	released.set()
+	monitor.unsubscribe(block)
+	monitor.unsubscribe(reject)
+	monitor.unsubscribe(receive)
+
+monitor.subscribe(receive, frequency=1000)
+
+try:
+	thread, sample = observed.get(timeout=10)
+
+	assert thread is not worker
+	assert sample['committed_write_transactions_per_second'] is None
+
+	thread.join(10)
+	assert not thread.is_alive()
+finally:
+	monitor.unsubscribe(receive)
+'''
+
+		with tempfile.TemporaryDirectory(prefix='o_monitor_boundary_') as directory:
+			result = subprocess.run(
+				[sys.executable, '-c', source, directory],
+				cwd            = os.path.dirname(os.path.realpath(__file__)),
+				capture_output = True,
+				text           = True,
+				timeout        = 45,
+			)
+
+			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

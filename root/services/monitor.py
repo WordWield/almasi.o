@@ -100,16 +100,13 @@ class Monitor(o.Singleton):
 				active = bool(self._subscriptions)
 
 				if active:
-					due = [
-						(callback, entry)
-						for callback, entry in self._subscriptions.items()
-						if entry[1] <= now
-					]
+					due = {
+						callback: (period, now + period)
+						for callback, (period, deadline) in self._subscriptions.items()
+						if deadline <= now
+					}
 
-					for callback, entry in due:
-						self._subscriptions[callback] = (entry[0], now + entry[0])
-
-					due = [(callback, self._subscriptions[callback]) for callback, _ in due]
+					self._subscriptions.update(due)
 				else:
 					self._thread = None
 
@@ -130,7 +127,7 @@ class Monitor(o.Singleton):
 					sample['committed_write_transactions_per_second'] = rate
 					previous = sample
 
-					for callback, entry in due:
+					for callback, entry in due.items():
 						with self._condition:
 							admitted = self._subscriptions.get(callback) is entry
 
