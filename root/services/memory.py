@@ -25,14 +25,14 @@ class MemoryBatch:
 	# Create batch with lazily tracked rollback caches.
 	# ----------------------------------------------------------------------
 	def __init__(self, memory, write=True):
-		self.memory = memory
-		self.write  = write
-		self.ctx    = None
-		self.tx     = None
-		self.depth  = 0
-		self.ids    = None
-		self.failed = False
-		self.zones  = None
+		self.memory  = memory
+		self.write   = write
+		self.ctx     = None
+		self.tx      = None
+		self.depth   = 0
+		self.ids     = None
+		self.failed  = False
+		self.zones   = None
 		self.removed = None
 
 	# Join an existing transaction or open a new outer transaction.
@@ -44,7 +44,6 @@ class MemoryBatch:
 			self.ids    = [] if self.write else None
 			self.failed = False
 			self.zones  = None
-			self.removed = None
 
 		self.depth += 1
 		return self
@@ -81,12 +80,12 @@ class MemoryBatch:
 				else:
 					transactions['read'] = None
 
-				self.ids    = None
-				self.failed = False
-				self.zones  = None
+				self.ids     = None
+				self.failed  = False
+				self.zones   = None
 				self.removed = None
-				self.tx     = None
-				self.ctx    = None
+				self.tx      = None
+				self.ctx     = None
 
 				if not committed and self.write:
 					if zones is not None:
@@ -94,8 +93,7 @@ class MemoryBatch:
 							zone.cache.clear()
 
 						if ids is not None:
-							ids = set(ids)
-							ids.update(zone.owner_id for zone in zones if zone.owner_id is not None)
+							ids.extend(zone.owner_id for zone in zones if zone.owner_id is not None)
 
 					if ids is None or ids or removed:
 						o.services.Cache.restore(ids, removed)
@@ -429,7 +427,10 @@ class Memory(o.Singleton):
 
 	# Retain the first removed canonical object until an open write finishes.
 	# ----------------------------------------------------------------------
-	def track_removal(self, entity):
+	def track_removal(
+		self,
+		entity,  # Canonical object that is about to leave the cache.
+	):
 		batch = self._transactions.__dict__.get('write')
 
 		if batch is not None and batch.tx is not None:

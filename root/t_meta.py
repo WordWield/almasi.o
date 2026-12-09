@@ -452,6 +452,27 @@ class TMeta(type(o.TReloadableModule)):
 		if default is not UNDEFINED:
 			type.__setattr__(cls, '_' + name, default)
 
+	# Restore the persisted class view without replacing its Python identity.
+	# ----------------------------------------------------------------------
+	def __invalidate__(cls):
+		zone   = cls.__zone__
+		memory = o.services.Memory
+		zone.cache.clear()
+
+		with memory.read():
+			if memory.has(cls.__proto__):
+				fields = type(cls).__read__(cls)
+
+				for name in set(cls.__annotations__) | fields.keys():
+					default_name = '_' + name
+
+					if default_name in cls.__dict__:
+						type.__delattr__(cls, default_name)
+
+				cls.__version__    = zone.get('__version__', 0)
+				cls.__shape_hash__ = zone.get('__shape_hash__', None)
+				type(cls).__publish__(cls, fields)
+
 	# Resolve field owner through MRO
 	# ----------------------------------------------------------------------
 	def __field_owner__(cls, name):

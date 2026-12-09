@@ -147,7 +147,7 @@ class Dict(o.T):
 			items[key_id] = value_child.id
 			self.__save_items__(items)
 
-			if key_child is not UNDEFINED:
+			if old_value_id is UNDEFINED:
 				self.__key_ids__[self._key_id(key_child)] = key_id
 
 		o.Timer.stop('o.Dict.__setitem__')
@@ -161,10 +161,10 @@ class Dict(o.T):
 			with o.services.Memory.write():
 				self.__unlink__(o.services.Entity.get(key_id))
 				self.__unlink__(o.services.Entity.get(self.__items__[key_id]))
-				del self.__key_ids__[self._key_id(key)]
 				items = dict(self.__items__)
 				del items[key_id]
 				self.__save_items__(items)
+				del self.__key_ids__[self._key_id(key)]
 		else:
 			raise KeyError(key)
 

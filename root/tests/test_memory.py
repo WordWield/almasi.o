@@ -464,6 +464,85 @@ class TestMemory(o.Tester):
 			cls._restore_runtime(state)
 
 
+	# Restore class defaults, field publication and version after abort.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_class_rollback_coherence(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Model   = o.T.extend('MemoryClassRollbackProbe', value=o.F(int, default=1), optional=o.F(str, default='old'))
+			node    = Model()
+			version = Model.__version__
+			memory  = o.services.Memory
+			aborted = False
+
+			try:
+				with memory.write():
+					Model.value = 2
+					del Model.optional
+					Model.extra = o.F(int, default=3)
+					created = Model()
+
+					assert node.value == 2
+					assert Model.extra == 3
+					assert Model.__version__ == version + 1
+					raise ValueError('rollback class')
+			except ValueError as error:
+				aborted = str(error) == 'rollback class'
+
+			assert aborted
+			assert Model.value == node.value == 1
+			assert Model.optional == node.optional == 'old'
+			assert Model.__annotations__.keys() == {'value', 'optional'}
+			assert not hasattr(Model, 'extra') and '_extra' not in Model.__dict__
+			assert Model.__version__ == version
+			assert o.services.Entity.get(Model.id) is Model
+			assert o.services.Entity.get(created.id) is UNDEFINED
+
+			with memory.write():
+				Model.value = 4
+
+			assert Model.value == node.value == 4
+		finally:
+			cls._restore_runtime(state)
+
+	# A key index must use restored atomic values regardless of owner order.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_atomic_key_invalidation_order(cls):
+		state = cls._patch_runtime()
+
+		try:
+			key     = o.Str('old')
+			mapping = o.Dict({key: 7})
+			memory  = o.services.Memory
+			cache   = o.services.Cache
+
+			key.__cast_in__('staged')
+			memory.set(f'{key.__proto__}.__value__', 'old', [])
+			assert key.__value__ == 'staged'
+			cache.invalidate([mapping.id, key.id])
+
+			assert key.__value__ == 'old'
+			assert mapping['old'] == 7 and 'staged' not in mapping
+
+			aborted = False
+
+			try:
+				with memory.write():
+					key.__cast_in__('staged')
+					mapping['new'] = 8
+					raise ValueError('rollback key')
+			except ValueError as error:
+				aborted = str(error) == 'rollback key'
+
+			assert aborted
+			assert key.__value__ == 'old'
+			assert mapping['old'] == 7 and 'new' not in mapping
+		finally:
+			cls._restore_runtime(state)
+
 
 if __name__ == '__main__':
 	TestMemory.run()

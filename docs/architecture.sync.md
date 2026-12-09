@@ -21,7 +21,10 @@ and in their owning thread; do not suspend a scope across an await. Rollback dis
 notifications, clears tracked Zone caches, restores affected canonical identities,
 and invalidates affected live object values against committed LMDB. Existing
 changed-owner IDs identify aborted births; only removed canonical objects are
-retained separately until the open write batch finishes. A post-commit submission failure
+retained separately until the open write batch finishes. The same cache invalidation
+restores committed class field views and instance values after rollback or remote
+changes, with atomic values refreshed before dependent dictionary key indexes.
+A post-commit submission failure
 raises RuntimeError('LMDB committed; ObjectChangeQueue submission failed');
 the database has already committed.
 

@@ -53,23 +53,36 @@ class Cache(o.Singleton):
 		else:
 			entities = (self.entities.get(id) for id in ids)
 
+		# Restore atomic values before rebuilding indexes derived from them.
+		# ----------------------------------------------------------------------
+		dependent = []
+
 		for entity in entities:
+			if entity is not None:
+				if getattr(type(entity), '__is_atom__', False):
+					entity.__invalidate__()
+				else:
+					dependent.append(entity)
+
+		for entity in dependent:
 			if isinstance(entity, type):
-				entity.__zone__.cache.clear()
-			elif entity is not None:
+				type(entity).__invalidate__(entity)
+			else:
 				entity.__invalidate__()
 
 	# Restore canonical identities and reload affected committed values.
 	# ----------------------------------------------------------------------
-	def restore(self, ids, removed):
+	def restore(
+		self,
+		ids,      # Affected owners, or None for the entire cache.
+		removed,  # Original canonical objects removed during the write.
+	):
 		memory  = o.services.Memory
 		removed = {} if removed is None else removed
 		ids     = {id for id in self.entities if type(id) is int} if ids is None else set(ids)
 		ids.update(removed)
 
 		restore = []
-		atoms   = []
-		others  = []
 
 		with memory.read():
 			for id in ids:
@@ -83,20 +96,13 @@ class Cache(o.Singleton):
 								self.unregister(current)
 
 							restore.append(entity)
-
-						# Dictionary key indexes depend on restored atomic values.
-						if not isinstance(entity, type) and entity.__class__.__is_atom__:
-							atoms.append(id)
-						else:
-							others.append(id)
 					elif current is not None:
 						self.unregister(current)
 
 		for entity in restore:
 			self.register(entity)
 
-		self.invalidate(atoms)
-		self.invalidate(others)
+		self.invalidate(ids)
 
 	# Invalidate all cached objects without replacing their identities.
 	# ----------------------------------------------------------------------
