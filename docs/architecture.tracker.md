@@ -90,15 +90,3 @@ python root/tests/_test_performance_write_tracking.py --mode tracked
 The tracking benchmark measures native versus read-tracked operations;
 the write diagnostic measures storage/commit submission with the real queue,
 a no-op producer, or an active write scope. No network latency is implied.
-
-## Controller invocation boundary
-
-`await controller.__invoke__(method_name, resource, **arguments)` observes the
-operation body and directly returned O values, not infrastructure conversions.
-`o.services.Id.track_creations()` is a synchronous framework context manager
-that yields a set of newly allocated instance IDs; its scope must not span an
-await. It records instance ID mappings created in that thread, including nested
-scopes, not class mappings or writes to existing instances. Controller uses it
-only around synchronous input conversion, then removes these IDs before
-publishing the collected dependencies. It is not a transaction or a substitute
-for committed write tracking. Ordinary invocations need no creation scope.

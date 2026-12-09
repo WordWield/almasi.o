@@ -9,9 +9,8 @@
 # Delegates: Discovery to Reflection, casting to Strict and schemas to JsonSchema.
 # ==============================================================================
 
-from contextlib import nullcontext
-from functools  import wraps
-from inspect    import getdoc, signature as inspect_signature
+from functools import wraps
+from inspect   import getdoc, signature as inspect_signature
 
 from almasi import a, o
 
@@ -66,41 +65,23 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 	# ----------------------------------------------------------------------
 	async def __invoke__(
 		self,
-		method_name : str,                       # Name of the exposed operation.
-		resource    : a.Resource | None = None,  # Optional observation of application reads.
+		method_name: str,  # Name of the exposed operation.
 		/,
-		**arguments                              # External values by declared parameter name.
+		**arguments        # External values by declared parameter name.
 	):
 		method = self.__get_method__(method_name)
 
 		if method is not None:
 			operation = method.__wrapped__
 			signature = self.__get_method_signature__(method_name)
-
-			with o.services.Id.track_creations() if resource is not None else nullcontext() as created:
-				bound = self._cast_arguments(inspect_signature(operation).bind, signature, (self,), arguments)
+			bound     = self._cast_arguments(inspect_signature(operation).bind, signature, (self,), arguments)
 
 			try:
-				with a.services.Tracker.track_reads() if resource is not None else nullcontext() as reads:
-					output = await operation(*bound.args, **bound.kwargs)
-
-					if resource is not None and isinstance(output, o.T):
-						output.to_data()
+				output = await operation(*bound.args, **bound.kwargs)
 			except a.exceptions.StrictInputError as error:
 				raise RuntimeError(str(error)) from error
 
 			result = self._cast_output(signature, output)
-
-			if resource is not None:
-				ids = reads.observed_ids - created
-
-				if resource.observed_ids != ids:
-					callback = resource.callback
-					resource.unsubscribe()
-					resource.observed_ids = ids
-
-					if callback is not None and ids:
-						resource.subscribe(callback)
 		else:
 			controller_name = a.String.camel_to_snake(type(self).__name__)
 			raise AttributeError(f'Unknown controller method: {controller_name}.{method_name}')
