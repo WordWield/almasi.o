@@ -660,6 +660,7 @@ import subprocess
 import sys
 import time
 
+from queue import Queue
 from types import SimpleNamespace
 
 from almasi import o
@@ -697,7 +698,17 @@ def get_records(identifiers):
 	return result
 
 
+# The application waits at an explicit maintenance checkpoint while the
+# worker invokes the existing rooted collector. This is not automatic GC.
+# --------------------------------------------------------------
+def collect_at_checkpoint(sample):
+	o.services.Monitor.unsubscribe(collect_at_checkpoint)
+	removed = Collector.collect(get_roots())
+	results.put(removed)
+
+
 directory = sys.argv[1]
+results   = Queue()
 manifest  = os.path.join(directory, 'worker.json')
 
 type(o).__app__ = SimpleNamespace(__lib_path__=directory)
@@ -784,7 +795,12 @@ else:
 		# The worker has exited, but this runtime and all its aliases survive.
 		# --------------------------------------------------------------
 		records = get_records(local | remote | {kept})
-		removed = Collector.collect(get_roots())
+		o.services.Monitor.subscribe(collect_at_checkpoint, frequency=1000)
+		try:
+			removed = results.get(timeout=15)
+		finally:
+			o.services.Monitor.unsubscribe(collect_at_checkpoint)
+
 		expected = remote - {cross.id}
 
 		assert expected <= removed

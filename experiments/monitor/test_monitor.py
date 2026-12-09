@@ -30,14 +30,27 @@ import statistics
 import sys
 import time
 
-from threading import Event, Thread
+from queue import Queue
 from types import SimpleNamespace
 
 from almasi import o
-from monitor import Monitor
 
 type(o).__app__ = SimpleNamespace(__lib_path__=sys.argv[1])
 o.start()
+monitor = o.services.Monitor
+
+
+def sample():
+	updates  = Queue()
+	callback = updates.put
+	monitor.subscribe(callback)
+
+	try:
+		result = updates.get(timeout=10)
+	finally:
+		monitor.unsubscribe(callback)
+
+	return result
 
 o.V.monitor_items = o.List([0])
 items = o.V.monitor_items
@@ -45,8 +58,8 @@ items = o.V.monitor_items
 # Confirm that observing an idle ontology writes nothing and warms no wrappers.
 # --------------------------------------------------------------
 aliases = o.services.Cache.entities.copy()
-before  = Monitor.sample()
-after   = Monitor.sample()
+before  = sample()
+after   = sample()
 
 assert before['transaction_id'] == after['transaction_id']
 assert before['storage_entries'] == after['storage_entries']
@@ -62,12 +75,12 @@ assert before['storage_map_limit_bytes'] >= before['storage_file_bytes']
 for index in range(100):
 	assert items[0] == 0
 
-read = Monitor.sample()
+read = sample()
 
 assert read['transaction_id'] == before['transaction_id']
 
 items[0] = 1
-written  = Monitor.sample()
+written  = sample()
 
 assert written['transaction_id'] > read['transaction_id']
 assert written['storage_entries'] >= read['storage_entries']
@@ -98,21 +111,14 @@ measure()
 baseline  = []
 observed  = []
 samples   = []
-monitor   = Monitor()
 
 for enabled in (False, True, True, False, False, True):
-	stop   = Event()
-	thread = None
+	updates  = Queue()
+	callback = updates.put
 
 	if enabled:
-		thread = Thread(target=monitor.run, args=(stop, 0.05))
-		thread.start()
-		deadline = time.monotonic() + 10
-
-		while monitor.latest is None and time.monotonic() < deadline:
-			time.sleep(0.005)
-
-		assert monitor.latest is not None
+		monitor.subscribe(callback, frequency=50)
+		updates.get(timeout=10)
 
 	try:
 		timing = measure()
@@ -122,13 +128,9 @@ for enabled in (False, True, True, False, False, True):
 		else:
 			baseline.append(timing)
 	finally:
-		stop.set()
-
-		if thread is not None:
-			thread.join(10)
-			assert not thread.is_alive()
-			samples.append(monitor.latest)
-			monitor.latest = None
+		if enabled:
+			monitor.unsubscribe(callback)
+			samples.append(updates.get(timeout=10) if not updates.empty() else sample())
 
 assert all(sample['monitor_sample_seconds'] > 0 for sample in samples)
 assert samples[-1]['transaction_id'] > samples[0]['transaction_id']
@@ -154,3 +156,95 @@ print(f'Monitor sample: {samples[-1]}')
 
 			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 			print(result.stdout)
+
+	# Share a worker between subscribers and stop delivery on cancellation.
+	# ----------------------------------------------------------------------
+	def test_subscriptions(self):
+		source = '''
+import sys
+import time
+
+from queue import Queue
+from threading import Event, current_thread
+from types import SimpleNamespace
+
+from almasi import o
+
+type(o).__app__ = SimpleNamespace(__lib_path__=sys.argv[1])
+o.start()
+
+monitor = o.services.Monitor
+fast    = Queue()
+slow    = Queue()
+once    = Event()
+errors  = Event()
+
+def receive_fast(sample):
+	fast.put((current_thread().ident, sample))
+
+def receive_slow(sample):
+	slow.put((current_thread().ident, sample))
+
+def receive_once(sample):
+	monitor.unsubscribe(receive_once)
+	once.set()
+
+def fail(sample):
+	monitor.unsubscribe(fail)
+	errors.set()
+	raise RuntimeError('expected subscriber failure')
+
+monitor.subscribe(receive_fast, frequency=30)
+monitor.subscribe(receive_slow, frequency=150)
+monitor.subscribe(receive_once)
+monitor.subscribe(fail)
+
+try:
+	assert once.wait(10) and errors.wait(10)
+
+	fast_thread, first = fast.get(timeout=10)
+	slow_thread, other = slow.get(timeout=10)
+
+	assert fast_thread == slow_thread
+	assert fast_thread != current_thread().ident
+
+	for _ in range(4):
+		_, last = fast.get(timeout=10)
+
+	assert last['time_seconds'] > first['time_seconds']
+	assert last['committed_write_transactions_per_second'] is not None
+
+	monitor.unsubscribe(receive_slow)
+	time.sleep(0.3)
+
+	while not slow.empty():
+		slow.get_nowait()
+
+	time.sleep(0.3)
+	assert slow.empty()
+
+	monitor.subscribe(receive_fast, frequency=100)
+	assert fast.get(timeout=10)[0] == fast_thread
+finally:
+	monitor.unsubscribe(receive_fast)
+	monitor.unsubscribe(receive_slow)
+
+# A new subscription after the last cancellation must restart delivery.
+# --------------------------------------------------------------
+monitor.subscribe(receive_slow, frequency=100)
+
+try:
+	assert slow.get(timeout=10)[1]['process_rss_bytes'] > 0
+finally:
+	monitor.unsubscribe(receive_slow)
+'''
+
+		with tempfile.TemporaryDirectory(prefix='o_monitor_subscriptions_') as directory:
+			result = subprocess.run(
+				[sys.executable, '-c', source, directory],
+				capture_output = True,
+				text           = True,
+				timeout        = 45,
+			)
+
+			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
