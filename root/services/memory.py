@@ -33,6 +33,7 @@ class MemoryBatch:
 		self.ids    = None
 		self.failed = False
 		self.zones  = None
+		self.identities = None
 
 	# Join an existing transaction or open a new outer transaction.
 	# ----------------------------------------------------------------------
@@ -43,6 +44,7 @@ class MemoryBatch:
 			self.ids     = [] if self.write else None
 			self.failed  = False
 			self.zones   = None
+			self.identities = None
 
 		self.depth += 1
 		return self
@@ -69,9 +71,8 @@ class MemoryBatch:
 					self.ctx.__exit__(exc_type, exc, tb)
 					committed = exc_type is None
 			finally:
-				if not committed and self.zones is not None:
-					for zone in self.zones:
-						zone.cache.clear()
+				zones      = self.zones
+				identities = self.identities
 
 				transactions = memory._transactions.__dict__
 
@@ -82,9 +83,22 @@ class MemoryBatch:
 
 				self.ids    = None
 				self.failed = False
-				self.zones  = None
-				self.tx     = None
-				self.ctx    = None
+				self.zones      = None
+				self.identities = None
+				self.tx         = None
+				self.ctx        = None
+
+				if not committed and self.write:
+					if zones is not None:
+						for zone in zones:
+							zone.cache.clear()
+
+						if ids is not None:
+							ids = set(ids)
+							ids.update(zone.owner_id for zone in zones if zone.owner_id is not None)
+
+					if ids is None or ids or identities:
+						o.services.Cache.restore(ids, identities)
 
 
 			if committed and self.write and (ids is None or ids):
@@ -412,6 +426,17 @@ class Memory(o.Singleton):
 			transactions['write'] = batch
 
 		return batch
+
+	# Preserve the first identity affected by registration in an open write.
+	# ----------------------------------------------------------------------
+	def track_identity(self, entity):
+		batch = self._transactions.__dict__.get('write')
+
+		if batch is not None and batch.tx is not None:
+			if batch.identities is None:
+				batch.identities = {}
+
+			batch.identities.setdefault(entity.id, entity)
 
 	# Get memory zone
 	# ----------------------------------------------------------------------

@@ -137,7 +137,6 @@ class Dict(o.T):
 			if key_id is UNDEFINED:
 				self.__link__(key_child)
 				key_id = key_child.id
-				self.__key_ids__[self._key_id(key_child)] = key_id
 
 			if old_value_id != value_child.id:
 				self.__link__(value_child)
@@ -147,6 +146,9 @@ class Dict(o.T):
 
 			items[key_id] = value_child.id
 			self.__save_items__(items)
+
+			if key_child is not UNDEFINED:
+				self.__key_ids__[self._key_id(key_child)] = key_id
 
 		o.Timer.stop('o.Dict.__setitem__')
 

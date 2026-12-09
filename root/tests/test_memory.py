@@ -399,3 +399,70 @@ class TestMemory(o.Tester):
 
 if __name__ == '__main__':
 	TestMemory.run()
+
+	# Restore native values, membership and canonical identities after abort.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_object_rollback_coherence(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Model = o.T.extend('MemoryRollbackProbe', value=int)
+			first = Model(value=1)
+			second = Model(value=2)
+			sequence = o.List([first, second])
+			mapping = o.Dict({first: 10, second: 20})
+			victim = Model(value=3)
+			memory = o.services.Memory
+			members = set(o.Selection(Model).ids)
+			aborted = False
+
+			try:
+				with memory.write():
+					first.value = 11
+					sequence[0] = second
+					sequence.append(first)
+					del sequence[1]
+					mapping[first] = 30
+					del mapping[second]
+					created = Model(value=4)
+					mapping[created] = 40
+					victim.drop()
+
+					assert first.value == 11
+					assert list(sequence) == [second, first]
+					assert mapping[first] == 30
+					assert mapping[created] == 40
+					assert victim.id not in o.Selection(Model).ids
+					raise ValueError('rollback')
+			except ValueError as error:
+				aborted = str(error) == 'rollback'
+
+			assert aborted
+			assert first.value == 1
+			assert sequence[0] is first and sequence[1] is second
+			assert len(sequence) == 2
+			assert mapping[first] == 10 and mapping[second] == 20
+			assert created not in mapping and len(mapping) == 2
+			assert set(o.Selection(Model).ids) == members
+			assert o.services.Entity.get(victim.id) is victim
+			assert o.services.Entity.get(first.id) is first
+			assert o.services.Entity.get(created.id) is UNDEFINED
+
+			replacement = Model(value=5)
+			assert replacement.id == created.id
+			assert o.services.Entity.get(replacement.id) is replacement
+			assert replacement is not created
+
+			with memory.write():
+				first.value = 12
+				sequence.append(replacement)
+				mapping[replacement] = 50
+				victim.drop()
+
+			assert first.value == 12
+			assert sequence[2] is replacement
+			assert mapping[replacement] == 50
+			assert o.services.Entity.get(victim.id) is UNDEFINED
+		finally:
+			cls._restore_runtime(state)
