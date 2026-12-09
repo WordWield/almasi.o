@@ -25,25 +25,25 @@ class MemoryBatch:
 	# Create batch with lazily tracked rollback caches.
 	# ----------------------------------------------------------------------
 	def __init__(self, memory, write=True):
-		self.memory = memory
-		self.write  = write
-		self.ctx    = None
-		self.tx     = None
-		self.depth  = 0
-		self.ids    = None
-		self.failed = False
-		self.zones  = None
+		self.memory     = memory
+		self.write      = write
+		self.ctx        = None
+		self.tx         = None
+		self.depth      = 0
+		self.ids        = None
+		self.failed     = False
+		self.zones      = None
 		self.identities = None
 
 	# Join an existing transaction or open a new outer transaction.
 	# ----------------------------------------------------------------------
 	def __enter__(self):
 		if self.tx is None:
-			self.ctx     = self.memory.env.begin(write=self.write)
-			self.tx      = self.ctx.__enter__()
-			self.ids     = [] if self.write else None
-			self.failed  = False
-			self.zones   = None
+			self.ctx        = self.memory.env.begin(write=self.write)
+			self.tx         = self.ctx.__enter__()
+			self.ids        = [] if self.write else None
+			self.failed     = False
+			self.zones      = None
 			self.identities = None
 
 		self.depth += 1
@@ -81,8 +81,8 @@ class MemoryBatch:
 				else:
 					transactions['read'] = None
 
-				self.ids    = None
-				self.failed = False
+				self.ids        = None
+				self.failed     = False
 				self.zones      = None
 				self.identities = None
 				self.tx         = None

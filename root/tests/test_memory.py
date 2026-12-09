@@ -396,10 +396,6 @@ class TestMemory(o.Tester):
 		finally:
 			cls._restore_memory(state)
 
-
-if __name__ == '__main__':
-	TestMemory.run()
-
 	# Restore native values, membership and canonical identities after abort.
 	# ----------------------------------------------------------------------
 	@classmethod
@@ -407,15 +403,15 @@ if __name__ == '__main__':
 		state = cls._patch_runtime()
 
 		try:
-			Model = o.T.extend('MemoryRollbackProbe', value=int)
-			first = Model(value=1)
-			second = Model(value=2)
+			Model    = o.T.extend('MemoryRollbackProbe', value=int)
+			first    = Model(value=1)
+			second   = Model(value=2)
 			sequence = o.List([first, second])
-			mapping = o.Dict({first: 10, second: 20})
-			victim = Model(value=3)
-			memory = o.services.Memory
-			members = set(o.Selection(Model).ids)
-			aborted = False
+			mapping  = o.Dict({first: 10, second: 20})
+			victim   = Model(value=3)
+			memory   = o.services.Memory
+			members  = set(o.Selection(Model).ids)
+			aborted  = False
 
 			try:
 				with memory.write():
@@ -430,7 +426,7 @@ if __name__ == '__main__':
 					victim.drop()
 
 					assert first.value == 11
-					assert list(sequence) == [second, first]
+					assert sequence[0] is second and sequence[1] is first
 					assert mapping[first] == 30
 					assert mapping[created] == 40
 					assert victim.id not in o.Selection(Model).ids
@@ -466,3 +462,8 @@ if __name__ == '__main__':
 			assert o.services.Entity.get(victim.id) is UNDEFINED
 		finally:
 			cls._restore_runtime(state)
+
+
+
+if __name__ == '__main__':
+	TestMemory.run()

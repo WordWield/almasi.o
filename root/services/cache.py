@@ -91,7 +91,7 @@ class Cache(o.Singleton):
 			ids = {id for id in self.entities if type(id) is int}
 
 		# Dictionary key indexes depend on the restored atomic values.
-		atoms = []
+		atoms  = []
 		others = []
 
 		for id in ids:
