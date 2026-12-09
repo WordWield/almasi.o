@@ -32,6 +32,57 @@ class TestController(o.Tester):
 	async def _variadic(self, *values: o.Int) -> o.Int:
 		return 42
 
+	# Compare complete invocation tracking with the controller-owned read boundary.
+	# ----------------------------------------------------------------------
+	@classmethod
+	async def _compare_observed_invocation(cls):
+		probe       = o.tests.ControllerProbe
+		person_type = probe.__get_method_signature__('identify')['inputs']['person']['type']
+		person      = person_type(name='Ada')
+		typed_name  = o.Str('main')
+		tracker     = a.services.Tracker
+		queue       = o.services.ObjectChangeQueue._queue
+
+		queue.flush()
+
+		for observed, name in ((False, 'main'), (True, 'main'), (True, typed_name)):
+			resource = a.Resource()
+			received = []
+
+			resource.subscribe(received.append)
+
+			try:
+				with tracker.track_writes() as writes:
+					if observed:
+						result = await probe.__invoke__('describe', resource, name=name, person=person)
+						data   = result.to_data()
+					else:
+						with tracker.track_reads(resource):
+							result = await probe.__invoke__('describe', name=name, person=person)
+							data   = result.to_data()
+
+				queue.flush()
+				overlap = resource.observed_ids & writes.observed_ids
+
+				assert data == {'name': 'main', 'person': 'Ada'}
+				assert person.id in resource.observed_ids
+
+				if observed:
+					assert result.id not in resource.observed_ids
+				else:
+					assert result.id in overlap
+
+				if name is typed_name:
+					assert typed_name.id in resource.observed_ids
+					assert not overlap
+					assert not received
+
+				print('Controller observation audit:', 'body' if observed else 'wrapper',
+					'typed' if name is typed_name else 'native',
+					'overlap:', len(overlap), 'notifications:', len(received))
+			finally:
+				resource.unsubscribe()
+
 	# ======================================================================
 	# PUBLIC METHODS
 	# ======================================================================
@@ -77,56 +128,11 @@ class TestController(o.Tester):
 			else:
 				assert False, name
 
-	# Compare complete invocation tracking with the controller-owned read boundary.
+	# Run the old and new read boundaries in the same native async task.
 	# ----------------------------------------------------------------------
 	@classmethod
 	def test_observed_invocation(cls):
-		probe       = o.tests.ControllerProbe
-		person_type = probe.__get_method_signature__('identify')['inputs']['person']['type']
-		person      = person_type(name='Ada')
-		typed_name  = o.Str('main')
-		tracker     = a.services.Tracker
-		queue       = o.services.ObjectChangeQueue._queue
-
-		queue.flush()
-
-		for observed, name in ((False, 'main'), (True, 'main'), (True, typed_name)):
-			resource = a.Resource()
-			received = []
-
-			resource.subscribe(received.append)
-
-			try:
-				with tracker.track_writes() as writes:
-					if observed:
-						result = asyncio.run(probe.__invoke__('describe', resource, name=name, person=person))
-						data   = result.to_data()
-					else:
-						with tracker.track_reads(resource):
-							result = asyncio.run(probe.__invoke__('describe', name=name, person=person))
-							data   = result.to_data()
-
-				queue.flush()
-				overlap = resource.observed_ids & writes.observed_ids
-
-				assert data == {'name': 'main', 'person': 'Ada'}
-				assert person.id in resource.observed_ids
-
-				if observed:
-					assert result.id not in resource.observed_ids
-				else:
-					assert result.id in overlap
-
-				if name is typed_name:
-					assert typed_name.id in resource.observed_ids
-					assert not overlap
-					assert not received
-
-				print('Controller observation audit:', 'body' if observed else 'wrapper',
-					'typed' if name is typed_name else 'native',
-					'overlap:', len(overlap), 'notifications:', len(received))
-			finally:
-				resource.unsubscribe()
+		asyncio.run(cls._compare_observed_invocation())
 
 	# Retain the dependencies and identity of an existing returned O entity.
 	# ----------------------------------------------------------------------
