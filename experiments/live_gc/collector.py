@@ -12,6 +12,7 @@
 # ==============================================================================
 
 import gc
+import sys
 import weakref
 
 from almasi import o
@@ -45,6 +46,52 @@ class Collector:
 
 			if entity is not None:
 				entities[key] = entity
+
+		return {
+			key for key, entity in entities.items()
+			if type(key) is int and not isinstance(entity, type)
+		}
+
+	# Release only proven cache-exclusive wrappers without evacuating live aliases.
+	# Requires quiescent, GIL-enabled CPython without asynchronous reentry,
+	# tracing or profiling during the individual eviction decision.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def compact_conservatively() -> set[int]:
+		entities = o.services.Cache.entities
+
+		# Run native cycle finalizers while all wrappers remain canonical.
+		# --------------------------------------------------------------
+		gc.collect()
+
+		enabled = gc.isenabled()
+		gc.disable()
+
+		try:
+			for identifier in tuple(entities):
+				if type(identifier) is int:
+					entity = entities.get(identifier)
+
+					if entity is not None and not isinstance(entity, type):
+						proto = object.__getattribute__(entity, '__dict__').get('__proto__')
+
+						if type(proto) is str and entities.get(proto) is entity:
+							has_finalizer = any(
+								'__del__' in type.__getattribute__(base, '__dict__')
+								for base in type.__getattribute__(type(entity), '__mro__')
+							)
+
+							# Two aliases, one local and getrefcount's argument.
+							# --------------------------------------------------------------
+							if not has_finalizer and weakref.getweakrefcount(entity) == 0:
+								if sys.getrefcount(entity) == 4:
+									del entities[identifier]
+									del entities[proto]
+
+					del entity
+		finally:
+			if enabled:
+				gc.enable()
 
 		return {
 			key for key, entity in entities.items()
