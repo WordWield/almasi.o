@@ -54,7 +54,7 @@ class TestController(o.Tester):
 		assert probe.__get_method__('print') is None
 
 		assert {method.__name__ for method in probe.__list_methods__()} == {
-			'identify', 'number', 'command', 'defaulted', 'nested', 'invalid_output', 'binary'
+			'identify', 'number', 'describe', 'command', 'defaulted', 'nested', 'invalid_output', 'binary'
 		}
 
 		with a.services.Tracker.track_writes() as changes:
@@ -76,6 +76,86 @@ class TestController(o.Tester):
 				assert True
 			else:
 				assert False, name
+
+	# Compare complete invocation tracking with the controller-owned read boundary.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_observed_invocation(cls):
+		probe       = o.tests.ControllerProbe
+		person_type = probe.__get_method_signature__('identify')['inputs']['person']['type']
+		person      = person_type(name='Ada')
+		typed_name  = o.Str('main')
+		tracker     = a.services.Tracker
+		queue       = o.services.ObjectChangeQueue._queue
+
+		queue.flush()
+
+		for observed, name in ((False, 'main'), (True, 'main'), (True, typed_name)):
+			resource = a.Resource()
+			received = []
+
+			resource.subscribe(received.append)
+
+			try:
+				with tracker.track_writes() as writes:
+					if observed:
+						result = asyncio.run(probe.__invoke__('describe', resource, name=name, person=person))
+						data   = result.to_data()
+					else:
+						with tracker.track_reads(resource):
+							result = asyncio.run(probe.__invoke__('describe', name=name, person=person))
+							data   = result.to_data()
+
+				queue.flush()
+				overlap = resource.observed_ids & writes.observed_ids
+
+				assert data == {'name': 'main', 'person': 'Ada'}
+				assert person.id in resource.observed_ids
+
+				if observed:
+					assert result.id not in resource.observed_ids
+				else:
+					assert result.id in overlap
+
+				if name is typed_name:
+					assert typed_name.id in resource.observed_ids
+					assert not overlap
+					assert not received
+
+				print('Controller observation audit:', 'body' if observed else 'wrapper',
+					'typed' if name is typed_name else 'native',
+					'overlap:', len(overlap), 'notifications:', len(received))
+			finally:
+				resource.unsubscribe()
+
+	# Retain the dependencies and identity of an existing returned O entity.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_observed_result(cls):
+		probe       = o.tests.ControllerProbe
+		person_type = probe.__get_method_signature__('identify')['inputs']['person']['type']
+		person      = person_type(name='Ada')
+		resource    = a.Resource()
+		received    = []
+		queue       = o.services.ObjectChangeQueue._queue
+
+		queue.flush()
+
+		result = asyncio.run(probe.__invoke__('identify', resource, person=person, age=42))
+		assert result is person
+		assert person.id in resource.observed_ids
+
+		queue.flush()
+		resource.subscribe(received.append)
+
+		try:
+			person.name = 'Grace'
+			queue.flush()
+
+			assert received == [{person.id: a.DataManager.CHANGED}]
+			assert result.to_data() == {'name': 'Grace'}
+		finally:
+			resource.unsubscribe()
 
 	# Distinguish external arguments from the operation's internal execution.
 	# ----------------------------------------------------------------------

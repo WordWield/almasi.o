@@ -330,9 +330,18 @@ Its source-backed instances preserve singleton identity and native reload.
   including inherited operations. Private and inherited framework methods are
   excluded. No additional operation catalog is maintained.
 - `__get_api__()` describes every exposed operation by name.
-- `await __invoke__(method_name, **arguments)` is the only supported operation
-  invocation. The method name is positional-only; named inputs are passed
-  directly to Strict. The result is an O value or None. Unknown names raise
+- `await __invoke__(method_name, resource=None, /, **arguments)` is the only
+  supported operation invocation. The method name and optional `a.Resource`
+  are positional-only; named inputs are passed directly to Strict. The result
+  is an O value or None. When supplied, the Resource receives reads from the
+  operation body and the native snapshot of a directly returned O entity.
+  Argument and result conversion remain outside this read scope. The caller
+  owns subscription and delivery. The original typed result and its identity
+  are preserved. Reads of O arguments inside the method are still observed;
+  a native argument converted to O may therefore remain a dependency. The
+  observation represents successful execution of the body, not validation of
+  the subsequent output conversion. O entities inside native composite results
+  are not separately traversed by this boundary. Unknown names raise
   AttributeError. Ordinary direct calls to exposed methods fail with RuntimeError.
 - StrictInputError from argument preparation describes the external input.
   StrictInputError escaping the operation body is an internal execution

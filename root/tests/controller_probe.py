@@ -43,6 +43,15 @@ class ControllerProbe(o.base.Controller):
 	async def number(self) -> o.Int:
 		return 42
 
+	# Return a native description from a request argument and existing state.
+	# ----------------------------------------------------------------------
+	async def describe(
+		self,
+		name   : o.Str,  # Requested name.
+		person : Person  # Existing observed person.
+	) -> o.Dict:
+		return {'name': name.to_data(), 'person': person.name}
+
 	# Supply a no-result operation.
 	# ----------------------------------------------------------------------
 	async def command(self) -> None:
