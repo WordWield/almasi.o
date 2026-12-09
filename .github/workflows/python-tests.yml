@@ -73,6 +73,11 @@ jobs:
           ALMASI_PATH: ${{ env.CI_ROOT }}
         run: python -u o/root/test.py
 
+      - name: Run isolated live GC experiment
+        env:
+          ALMASI_PATH: ${{ env.CI_ROOT }}
+        run: python -m unittest discover -s o/experiments/live_gc -v
+
       - name: Clean isolated local environment
         if: always()
         run: |

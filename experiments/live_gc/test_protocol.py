@@ -1,0 +1,235 @@
+# ==============================================================================
+# TEST LIVE GC PROTOCOL
+# ==============================================================================
+# PURPOSE:
+# Exercise the proposed maintenance boundaries with native O, independent
+# processes, OS locks and LMDB without enabling experimental GC in the runtime.
+#
+# RESPONSIBILITY BOUNDARIES:
+# Owns: Deterministic experiment orchestration and acceptance assertions.
+# Delegates: Graph collection to Collector and process lifetime to the OS.
+# ==============================================================================
+
+import fcntl
+import multiprocessing
+import os
+import tempfile
+import unittest
+import weakref
+
+from types import SimpleNamespace
+
+from almasi import o
+
+from collector import Collector
+
+
+class TestProtocol(unittest.TestCase):
+
+	_TIMEOUT = 30  # Maximum wait for one independent process checkpoint.
+
+	# ======================================================================
+	# PRIVATE METHODS
+	# ======================================================================
+
+	# Start an independent interpreter and retain an unrooted native O object.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _serve(directory, connection):
+		type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+		o.start(path=os.path.join(directory, 'ontology'))
+
+		with open(os.path.join(directory, 'peer.lock'), 'a+b') as lifetime:
+			fcntl.flock(lifetime, fcntl.LOCK_EX)
+
+			with open(os.path.join(directory, 'gate.lock'), 'a+b') as gate:
+				fcntl.flock(gate, fcntl.LOCK_SH)
+
+				items = o.V.gc_list
+				live  = o.Dict({'value': 7})
+
+				assert len(items) == 1
+				connection.send(live.id)
+
+				# Cache the old identity without materializing its wrapper.
+				# ----------------------------------------------------------
+				stale_id = connection.recv()
+				assert o.services.Id.has(stale_id)
+				connection.send('cached')
+
+				assert connection.recv() == 'pause'
+				fcntl.flock(gate, fcntl.LOCK_UN)
+				connection.send('paused')
+
+				assert connection.recv() == 'roots'
+				connection.send(Collector.compact())
+
+				assert connection.recv() == 'refresh'
+				o.services.Id.zone.cache.clear()
+				o.services.Cache.invalidate_all()
+
+				assert not o.services.Id.has(stale_id)
+				assert len(items) == 0
+				assert live['value'] == 7
+				assert o.services.Entity.get(live.id) is live
+				connection.send('refreshed')
+
+				assert connection.recv() == 'resume'
+				fcntl.flock(gate, fcntl.LOCK_SH)
+				items.append(9)
+				connection.send('active')
+
+				# The parent kills this live participant while it owns locks.
+				# ----------------------------------------------------------
+				connection.recv()
+
+	# Begin an uncommitted native O transaction and wait for process death.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _interrupt_sweep(directory, connection):
+		type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+		o.start(path=os.path.join(directory, 'ontology'))
+
+		with o.services.Memory.write() as memory:
+			memory.unset('experiment/rollback', 0)
+			connection.send('uncommitted')
+			connection.recv()
+
+	# Receive one checkpoint without allowing a failed child to hang CI.
+	# ----------------------------------------------------------------------
+	def _receive(self, connection):
+		self.assertTrue(connection.poll(self._TIMEOUT), 'Missing process checkpoint')
+		return connection.recv()
+
+	# ======================================================================
+	# PUBLIC METHODS
+	# ======================================================================
+
+	# Verify cache compaction, live roots, stale IDs, cycles and process death.
+	# ----------------------------------------------------------------------
+	def test_native_live_collection(self):
+		with tempfile.TemporaryDirectory(prefix='o_live_gc_') as directory:
+			type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+			o.start(path=os.path.join(directory, 'ontology'))
+
+			o.V.gc_list = o.List([o.Dict({'stale': 1})])
+			o.V.gc_dict = o.Dict({'key': 11})
+
+			stale_id = o.V.gc_list[0].id
+			contents = o.services.Memory.get(f'{o.V.gc_dict.__proto__}.__items__')
+			key_id   = int.from_bytes(contents[:8], 'little')
+
+			first  = o.List([])
+			second = o.List([first])
+			first.append(second)
+
+			cycle_ids = {first.id, second.id}
+			selection = o.Selection(first)
+			cache     = o.services.Cache.entities
+			live      = o.Dict({'local': 3})
+			reference = weakref.ref(live)
+
+			del first, second
+
+			context           = multiprocessing.get_context('spawn')
+			connection, child = context.Pipe()
+			process           = context.Process(target=self._serve, args=(directory, child))
+
+			process.start()
+			child.close()
+
+			try:
+				remote_id = self._receive(connection)
+				connection.send(stale_id)
+				self.assertEqual(self._receive(connection), 'cached')
+
+				del o.V.gc_list[0]
+
+				with open(os.path.join(directory, 'gate.lock'), 'a+b') as gate:
+					with self.assertRaises(BlockingIOError):
+						fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+					connection.send('pause')
+					self.assertEqual(self._receive(connection), 'paused')
+					fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+					with open(os.path.join(directory, 'peer.lock'), 'a+b') as lifetime:
+						with self.assertRaises(BlockingIOError):
+							fcntl.flock(lifetime, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+					connection.send('roots')
+					roots   = self._receive(connection) | Collector.compact()
+					removed = Collector.collect(roots)
+
+					self.assertIs(o.services.Cache.entities, cache)
+					self.assertIs(reference(), live)
+					self.assertIs(o.services.Entity.get(live.id), live)
+					self.assertIn(remote_id, roots)
+					self.assertNotIn(remote_id, removed)
+					self.assertNotIn(live.id, removed)
+					self.assertNotIn(key_id, removed)
+					self.assertTrue(o.services.Id.has(key_id))
+					self.assertTrue(cycle_ids <= removed)
+					self.assertIn(stale_id, removed)
+					self.assertFalse(o.services.Id.has(stale_id))
+
+					with self.assertRaises(LookupError):
+						list(selection)
+
+					connection.send('refresh')
+					self.assertEqual(self._receive(connection), 'refreshed')
+
+					fcntl.flock(gate, fcntl.LOCK_UN)
+					connection.send('resume')
+					self.assertEqual(self._receive(connection), 'active')
+
+					with self.assertRaises(BlockingIOError):
+						fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+					process.kill()
+					process.join(self._TIMEOUT)
+					self.assertFalse(process.is_alive())
+
+					fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+					with open(os.path.join(directory, 'peer.lock'), 'a+b') as lifetime:
+						fcntl.flock(lifetime, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+					o.services.Id.zone.cache.clear()
+					o.services.Cache.invalidate_all()
+
+					removed = Collector.collect(Collector.compact())
+
+					self.assertIn(remote_id, removed)
+					self.assertFalse(o.services.Id.has(remote_id))
+					self.assertEqual(list(o.V.gc_list), [9])
+					self.assertEqual(live['local'], 3)
+					self.assertEqual(o.V.gc_dict['key'], 11)
+
+				# Confirm atomic recovery if the collector itself dies mid-write.
+				# --------------------------------------------------------------
+				o.services.Memory.set('experiment/rollback', 'survives', 0)
+				rollback, child = context.Pipe()
+				interrupted     = context.Process(target=self._interrupt_sweep, args=(directory, child))
+
+				interrupted.start()
+				child.close()
+
+				try:
+					self.assertEqual(self._receive(rollback), 'uncommitted')
+					interrupted.kill()
+					interrupted.join(self._TIMEOUT)
+					self.assertFalse(interrupted.is_alive())
+					self.assertEqual(o.services.Memory.get('experiment/rollback'), 'survives')
+				finally:
+					if interrupted.is_alive():
+						interrupted.kill()
+						interrupted.join()
+
+					rollback.close()
+			finally:
+				if process.is_alive():
+					process.kill()
+					process.join()
+
+				connection.close()
