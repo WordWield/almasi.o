@@ -1,6 +1,6 @@
 # Live GC: independent experiment
 
-Status: the new collector remains experimental and is not enabled in O. The first production increment gates legacy startup GC by ontology membership. Do not merge as a complete live GC implementation.
+Status: rooted GC replaces persistent refcounts at exclusive startup. The cooperative live maintenance experiment calls the same collector, but the automatic live barrier is not integrated. Do not merge as a complete live GC implementation.
 
 ## Intent
 
@@ -45,9 +45,19 @@ Proof scope: among cooperating updated O processes, admission prevents a competi
 
 The new native regression checks a second startup while the first process holds a previously linked detached object, and a first startup after a killed final member. The legacy collector is otherwise unchanged.
 
+## Second production increment: one rooted collector
+
+Native CI 48369603264 passed on both Python 3.11 and 3.13 (607 existing methods and two experimental tests on each). The strengthened cycle and alias tests passed.
+
+The new runtime sweep is the same committed-record traversal developed in the independent experiment. Garbage owns the single implementation; the experiment delegates to it. The startup path uses an empty runtime-root set under the existing exclusive lifetime lock. It recognizes instance records directly by their stored proto suffix, does not load classes or wrappers, preserves the canonical o.V root, and removes legacy GC metadata atomically. The absent root on an empty database is allowed; a missing root with existing instance mappings, or a dangling marked edge, aborts rather than deleting data. Old orphan ID mappings are removed if unreachable. Tree-mode traversal includes the parent relation so a live detached child never loses its existing parent during maintenance; at startup this does not expand the closure of o.V in a valid tree. Removed tree authorization and parent rows are cleaned with their instance records.
+
+Refcount hooks, propagation, stored candidates and instance refcount slots are deleted. Tree-mode structural checks remain. The ordinary object path receives no additional synchronization. Restart regressions replace assertions about removed private refcount internals, and verify real root reachability, cycles, aliases, keys, tree metadata, identity mapping and removal of legacy metadata. The frozen cooperative acceptance tests remain intact.
+
+This increment does not authorize automatic live sweeping. Garbage.collect is an internal maintenance operation and requires an externally established safe interval and complete roots; it is not an application API. A coordinated runtime upgrade is required before opening the same ontology from multiple processes.
+
 ## Minimal production direction (remaining work)
 
-- Garbage: own one rooted transactional collection; remove reference counts and candidate propagation from the mutation path.
+- Garbage: retain the single rooted transactional collection; no reference counts or candidate propagation remain on the mutation path.
 - Cache: own independent compaction and conservative live-instance snapshots. Preserve the existing strong registry and its identity aliases. Establish a safe policy for arbitrary Python finalizers, including resurrection, and concurrent invalidation.
 - T / TMeta: remove GC bookkeeping but retain tree topology validation. Serialize creation through complete initialization, and protect every cold materialization with an existence check in a fresh storage view.
 - Memory: keep the existing transaction mechanism. Establish the barrier before a transaction or constructor can produce unprotected state. The collector cannot rely on LMDB's writer lock alone.
@@ -55,10 +65,10 @@ The new native regression checks a second startup while the first process holds 
 - Transport: request a maintenance epoch and acknowledgments using existing host-local transport. Missing acknowledgment from a live process must abort collection. Transport disconnect is not process death.
 - After commit, refresh ID and entity caches before reopening operations, including recovery if the collector dies after commit. A durable epoch may be necessary, but must be justified by that failure case.
 
-The experiment uses a deliberately coarse, externally controlled file-lock gate and a parent-owned Pipe handshake as a correctness reference. It does not implement dynamic membership discovery, automatic peer quiescence, reconnect recovery, generation tracking, arbitrary finalizers, or the final low-overhead synchronization path. It does not run ordinary O Transport during the cooperative maintenance interval. Existing O refcounts remain active outside the prototype; the experimental sweep removes only their rows for deleted records.
+The experiment uses a deliberately coarse, externally controlled file-lock gate and a parent-owned Pipe handshake as a correctness reference. It does not implement dynamic membership discovery, automatic peer quiescence, reconnect recovery, generation tracking, arbitrary finalizers, or the final low-overhead synchronization path. It does not run ordinary O Transport during the cooperative maintenance interval. The experiment invokes the same rooted collector as startup; refcount bookkeeping is no longer active.
 
 Production integration requires a race-free protocol covering cold reads, construction gaps, cached collection writes, suspended iterators, stale ID/Zone state, startup, concurrent schema operations, explicit drops, fork isolation, tree mode, notifications, peer failure and collector failure on both sides of commit. No full correctness or performance claim follows from this first-stage experiment.
 
 Before merge, run the complete standard O benchmark against the same current master and dependency revisions. Ordinary hot-path gains must be measured, not inferred from a historical experiment.
 
-A tree-mode live child whose detached parent is swept also needs an explicit parent-navigation policy: either preserve the parent through a reachability edge or atomically remove the surviving child's parent mapping. Do not silently leave dangling tree metadata. This is a remaining semantic obligation, not covered by the first-stage graph experiment.
+Tree-mode live child parent retention is now represented as a reachability edge. Native live tree-mode acceptance is still required.

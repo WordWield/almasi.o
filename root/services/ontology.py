@@ -38,7 +38,6 @@ class Ontology(o.Singleton):
 			and '\\' not in name
 		)
 
-
 	# Initialize storage while excluding other startup claims for this path.
 	# ----------------------------------------------------------------------
 	def _join_storage(self, tree_mode):
@@ -61,7 +60,7 @@ class Ontology(o.Singleton):
 				self._initialize_storage(tree_mode)
 
 				if first:
-					o.services.Garbage.collect()
+					o.services.Garbage.collect(set())
 			finally:
 				# Admission excludes peers during the exclusive-to-shared transition.
 				# --------------------------------------------------------------
@@ -92,7 +91,6 @@ class Ontology(o.Singleton):
 
 		o.services.Id.initialize()
 		o.services.Route.initialize()
-		o.services.Garbage.initialize()
 
 	# ======================================================================
 	# PUBLIC METHODS

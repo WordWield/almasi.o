@@ -173,7 +173,7 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 			object.__delattr__(self, name)
 
 
-	# Validate and register a holding edge before notifying garbage collection.
+	# Validate and register a holding edge when the ontology is a tree.
 	# ----------------------------------------------------------------------
 	def __link__(self, child, check_only=False, pending=None):
 		if o.TREE_MODE:
@@ -200,10 +200,6 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 				else:
 					raise ValueError('Child already has a parent')
 
-				if not check_only:
-					o.services.Garbage.on_instance_link(child)
-		elif not check_only:
-			o.services.Garbage.on_instance_link(child)
 
 	# Remove a holding edge and its parent relationship.
 	# ----------------------------------------------------------------------
@@ -217,9 +213,6 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 				else:
 					raise ValueError('Parent mismatch')
 
-				o.services.Garbage.on_instance_unlink(child)
-		else:
-			o.services.Garbage.on_instance_unlink(child)
 
 	# Read instance from memory based on class and version
 	# ----------------------------------------------------------------------
@@ -234,7 +227,6 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 		object.__setattr__(self, '__version__', version_number )
 		object.__setattr__(self, '__proto__',   proto          )
 		object.__setattr__(self, '__zone__',    o.services.Memory.zone(f'{proto}.'))
-		object.__setattr__(self, '__refcount__', 0             )
 
 		o.services.Cache.register(self)
 
