@@ -28,9 +28,10 @@ with a.services.Tracker.track_writes() as writes:
 ```
 
 Both context managers accept an optional existing Resource and yield it or a
-new Resource. On successful exit they replace its observed_ids with a set.
+new Resource. Inside the scope, observed_ids is the live collected set and
+can be edited in place. On successful exit it becomes the dependency set.
 Unchanged IDs preserve registration; changed IDs unsubscribe and resubscribe
-the same callback when nonempty. During the scope, previous IDs remain.
+the same callback when nonempty. Incoming updates are discarded during tracking.
 Exceptions preserve previous dependencies; handling already committed writes
 inside a subsequently failed write scope is unresolved. Nested matching scopes
 collect independently; thread and asyncio task contexts are isolated.

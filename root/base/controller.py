@@ -9,8 +9,9 @@
 # Delegates: Discovery to Reflection, casting to Strict and schemas to JsonSchema.
 # ==============================================================================
 
-from functools import wraps
-from inspect   import getdoc, signature as inspect_signature
+from contextlib import nullcontext
+from functools  import wraps
+from inspect    import getdoc, signature as inspect_signature
 
 from almasi import a, o
 
@@ -65,9 +66,10 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 	# ----------------------------------------------------------------------
 	async def __invoke__(
 		self,
-		method_name: str,  # Name of the exposed operation.
+		method_name : str,                      # Name of the exposed operation.
+		resource    : a.Resource | None = None,  # Optional observation of operation reads.
 		/,
-		**arguments        # External values by declared parameter name.
+		**arguments                              # External values by declared parameter name.
 	):
 		method = self.__get_method__(method_name)
 
@@ -76,8 +78,17 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 			signature = self.__get_method_signature__(method_name)
 			bound     = self._cast_arguments(inspect_signature(operation).bind, signature, (self,), arguments)
 
+			argument_ids = {
+				value.id for value in bound.arguments.values()
+				if isinstance(value, o.T)
+			} if resource is not None else None
+
 			try:
-				output = await operation(*bound.args, **bound.kwargs)
+				with a.services.Tracker.track_reads(resource) if resource is not None else nullcontext():
+					output = await operation(*bound.args, **bound.kwargs)
+
+					if resource is not None:
+						resource.observed_ids.difference_update(argument_ids)
 			except a.exceptions.StrictInputError as error:
 				raise RuntimeError(str(error)) from error
 

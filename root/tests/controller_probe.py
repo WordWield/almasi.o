@@ -38,6 +38,14 @@ class ControllerProbe(o.base.Controller):
 	) -> Person:
 		return person
 
+	# Read both an input entity and independent persistent state.
+	# ----------------------------------------------------------------------
+	async def observed(
+		self,
+		value: o.Int  # Input to exclude from observed dependencies.
+	) -> o.Int:
+		return value.to_data() + o.V.controller_observed
+
 	# Convert a native result into its declared O type.
 	# ----------------------------------------------------------------------
 	async def number(self) -> o.Int:
