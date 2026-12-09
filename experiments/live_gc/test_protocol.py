@@ -83,6 +83,29 @@ class TestProtocol(unittest.TestCase):
 				# ----------------------------------------------------------
 				connection.recv()
 
+	# Publish and detach an object, then retain it until this process is killed.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _hold_detached(directory, connection):
+		type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+		o.start(path=os.path.join(directory, 'ontology'))
+
+		node = o.Dict({})
+		o.V.gc_detached = node
+		del o.V.gc_detached
+
+		connection.send(node.__proto__)
+		connection.recv()
+
+	# Check the first opener after every previous member has terminated.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _check_reopen(directory, connection, proto):
+		type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+		o.start(path=os.path.join(directory, 'ontology'))
+
+		connection.send(o.services.Memory.has(proto))
+
 	# Begin an uncommitted native O transaction and wait for process death.
 	# ----------------------------------------------------------------------
 	@staticmethod
@@ -131,6 +154,22 @@ class TestProtocol(unittest.TestCase):
 
 			del first, second
 
+			Node  = o.T.extend('GcCycleNode', child=o.F(o.T, default=None))
+			left  = Node()
+			right = Node()
+
+			left.child  = right
+			right.child = left
+
+			python_cycle_ids = {left.id, right.id}
+			python_cycle     = (weakref.ref(left), weakref.ref(right))
+
+			del left, right
+
+			detached = o.Dict({'held': 5})
+			o.V.gc_detached = detached
+			del o.V.gc_detached
+
 			context           = multiprocessing.get_context('spawn')
 			connection, child = context.Pipe()
 			process           = context.Process(target=self._serve, args=(directory, child))
@@ -140,6 +179,12 @@ class TestProtocol(unittest.TestCase):
 
 			try:
 				remote_id = self._receive(connection)
+
+				# Opening another O process must not collect a live detached instance.
+				# --------------------------------------------------------------
+				self.assertTrue(o.services.Memory.has(detached.__proto__))
+				self.assertEqual(detached['held'], 5)
+
 				connection.send(stale_id)
 				self.assertEqual(self._receive(connection), 'cached')
 
@@ -164,6 +209,10 @@ class TestProtocol(unittest.TestCase):
 					self.assertIs(o.services.Cache.entities, cache)
 					self.assertIs(reference(), live)
 					self.assertIs(o.services.Entity.get(live.id), live)
+					self.assertIs(cache[live.__proto__], live)
+					self.assertTrue(python_cycle_ids <= removed)
+					self.assertTrue(all(reference() is None for reference in python_cycle))
+					self.assertNotIn(detached.id, removed)
 					self.assertIn(remote_id, roots)
 					self.assertNotIn(remote_id, removed)
 					self.assertNotIn(live.id, removed)
@@ -231,5 +280,45 @@ class TestProtocol(unittest.TestCase):
 				if process.is_alive():
 					process.kill()
 					process.join()
+
+				connection.close()
+
+	# Verify that a dead final member cannot suppress the next startup sweep.
+	# ----------------------------------------------------------------------
+	def test_startup_after_last_member_dies(self):
+		with tempfile.TemporaryDirectory(prefix='o_gc_membership_') as directory:
+			context           = multiprocessing.get_context('spawn')
+			connection, child = context.Pipe()
+			owner             = context.Process(target=self._hold_detached, args=(directory, child))
+
+			owner.start()
+			child.close()
+
+			try:
+				proto = self._receive(connection)
+				owner.kill()
+				owner.join(self._TIMEOUT)
+				self.assertFalse(owner.is_alive())
+			finally:
+				if owner.is_alive():
+					owner.kill()
+					owner.join()
+
+				connection.close()
+
+			connection, child = context.Pipe()
+			reopened          = context.Process(target=self._check_reopen, args=(directory, child, proto))
+
+			reopened.start()
+			child.close()
+
+			try:
+				self.assertFalse(self._receive(connection))
+				reopened.join(self._TIMEOUT)
+				self.assertEqual(reopened.exitcode, 0)
+			finally:
+				if reopened.is_alive():
+					reopened.kill()
+					reopened.join()
 
 				connection.close()

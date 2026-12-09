@@ -1,6 +1,6 @@
 # Live GC: independent experiment
 
-Status: experimental code only. Not enabled in O. Do not merge as a runtime implementation.
+Status: the new collector remains experimental and is not enabled in O. The first production increment gates legacy startup GC by ontology membership. Do not merge as a complete live GC implementation.
 
 ## Intent
 
@@ -31,13 +31,27 @@ Run using the existing native O CI environment:
 
     python -m unittest discover -s o/experiments/live_gc -v
 
-## Minimal production direction (not implemented)
+## First-stage results
+
+Commit 04d1231 passed native CI 48366987420 on Python 3.11 and 3.13: 607 existing test methods and the complete experimental protocol on each interpreter. All eight frozen criteria passed within the cooperative test interval. The added follow-up assertions distinguish persistent ID cycles from genuine Python reference cycles, and check both identity aliases directly.
+
+Performance run 48366987821 completed but is not a clean estimate: this commit changed no runtime code, yet reported list writes +49.0%, dictionary writes +27.2%, and object creation +28.6%. Correctness and benchmark jobs overlapped. No performance improvement or non-regression is claimed from that run.
+
+## First production increment: membership-gated startup GC
+
+An independent O process can currently invoke legacy startup GC while another process holds a detached instance. This increment moves the collection decision from Garbage initialization to Ontology startup. Each canonical LMDB directory has an admission lock and a lifetime lock. Startups serialize admission; the first opener takes the exclusive lifetime lock and runs legacy collection, then downgrades to a shared lifetime lock before releasing admission. Other openers acquire shared lifetime membership and skip legacy collection. Locks are released by the OS when their final owning descriptors close. No lock or GC work is added to object operations.
+
+Proof scope: among cooperating updated O processes, admission prevents a competing exclusive claim during lock conversion, and a live shared member excludes first-opener collection. A failed or disconnected transport does not affect membership. A failed startup conservatively retains shared membership until exit if it already acquired the lock. Raw OS fork inheritance can conservatively prolong membership; inherited LMDB runtimes are not supported. Mixed old/new processes are not safe for this protocol and require a coordinated upgrade. This is not a live collection protocol: it does not authorize deletion with active peers.
+
+The new native regression checks a second startup while the first process holds a previously linked detached object, and a first startup after a killed final member. The legacy collector is otherwise unchanged.
+
+## Minimal production direction (remaining work)
 
 - Garbage: own one rooted transactional collection; remove reference counts and candidate propagation from the mutation path.
 - Cache: own independent compaction and conservative live-instance snapshots. Preserve the existing strong registry and its identity aliases. Establish a safe policy for arbitrary Python finalizers, including resurrection, and concurrent invalidation.
 - T / TMeta: remove GC bookkeeping but retain tree topology validation. Serialize creation through complete initialization, and protect every cold materialization with an existence check in a fresh storage view.
 - Memory: keep the existing transaction mechanism. Establish the barrier before a transaction or constructor can produce unprotected state. The collector cannot rely on LMDB's writer lock alone.
-- Ontology: register process membership before opening or loading the store; an OS lifetime lock distinguishes a live but disconnected process from a dead process. Prevent new membership during a collection. Isolate membership by the canonical storage path and handle forked file descriptors.
+- Ontology: extend the existing startup membership boundary to live collection; prevent new membership during a live collection, discover all members, and handle inherited file descriptors without treating disconnects as death.
 - Transport: request a maintenance epoch and acknowledgments using existing host-local transport. Missing acknowledgment from a live process must abort collection. Transport disconnect is not process death.
 - After commit, refresh ID and entity caches before reopening operations, including recovery if the collector dies after commit. A durable epoch may be necessary, but must be justified by that failure case.
 
@@ -46,3 +60,5 @@ The experiment uses a deliberately coarse, externally controlled file-lock gate 
 Production integration requires a race-free protocol covering cold reads, construction gaps, cached collection writes, suspended iterators, stale ID/Zone state, startup, concurrent schema operations, explicit drops, fork isolation, tree mode, notifications, peer failure and collector failure on both sides of commit. No full correctness or performance claim follows from this first-stage experiment.
 
 Before merge, run the complete standard O benchmark against the same current master and dependency revisions. Ordinary hot-path gains must be measured, not inferred from a historical experiment.
+
+A tree-mode live child whose detached parent is swept also needs an explicit parent-navigation policy: either preserve the parent through a reachability edge or atomically remove the surviving child's parent mapping. Do not silently leave dangling tree metadata. This is a remaining semantic obligation, not covered by the first-stage graph experiment.

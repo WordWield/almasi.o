@@ -5,12 +5,14 @@
 # Start persistent O databases at application-owned or explicit shared paths.
 #
 # RESPONSIBILITY BOUNDARIES:
-# Owns: Ontology path selection and service startup.
+# Owns: Ontology path selection, process membership and service startup.
 # Delegates: Storage to Memory and multiprocess notifications to Transport.
 # ==============================================================================
 
 import atexit
+import fcntl
 import os
+
 from threading import Lock
 
 from almasi import o
@@ -20,6 +22,7 @@ class Ontology(o.Singleton):
 
 	_start_lock = Lock()  # Serialize startup claims within this ontology.
 	_started    = False   # A claimed startup cannot be repeated, even after failure.
+	_lifetime   = None    # Open membership lock retained until process termination.
 
 	# ======================================================================
 	# PRIVATE METHODS
@@ -34,6 +37,62 @@ class Ontology(o.Singleton):
 			and os.path.basename(name) == name
 			and '\\' not in name
 		)
+
+
+	# Initialize storage while excluding other startup claims for this path.
+	# ----------------------------------------------------------------------
+	def _join_storage(self, tree_mode):
+		path = o.services.Memory.path
+
+		with open(os.path.join(path, 'admission.lock'), 'a+b') as admission:
+			fcntl.flock(admission, fcntl.LOCK_EX)
+
+			self._lifetime = open(os.path.join(path, 'lifetime.lock'), 'a+b')
+
+			try:
+				fcntl.flock(self._lifetime, fcntl.LOCK_EX | fcntl.LOCK_NB)
+			except BlockingIOError:
+				fcntl.flock(self._lifetime, fcntl.LOCK_SH)
+				first = False
+			else:
+				first = True
+
+			try:
+				self._initialize_storage(tree_mode)
+
+				if first:
+					o.services.Garbage.collect()
+			finally:
+				# Admission excludes peers during the exclusive-to-shared transition.
+				# --------------------------------------------------------------
+				if first:
+					fcntl.flock(self._lifetime, fcntl.LOCK_SH)
+
+	# Restore the ontology topology and storage services before loading classes.
+	# ----------------------------------------------------------------------
+	def _initialize_storage(self, tree_mode):
+		with o.services.Memory.read() as memory:
+			has_mode   = memory.has('system/tree_mode')
+			saved_mode = memory.get('system/tree_mode') if has_mode else None
+			has_data   = next(memory.keys(), None) is not None
+
+		if not has_mode:
+			saved_mode = False if has_data or tree_mode is None else tree_mode
+
+		if type(saved_mode) is not bool:
+			raise ValueError('Invalid stored tree mode')
+
+		if tree_mode is None or tree_mode == saved_mode:
+			if not has_mode:
+				o.services.Memory.set('system/tree_mode', saved_mode, None)
+		else:
+			raise ValueError('Tree mode does not match the existing ontology')
+
+		o.TREE_MODE = saved_mode
+
+		o.services.Id.initialize()
+		o.services.Route.initialize()
+		o.services.Garbage.initialize()
 
 	# ======================================================================
 	# PUBLIC METHODS
@@ -95,28 +154,7 @@ class Ontology(o.Singleton):
 		o.services.ObjectChangeQueue.initialize()
 		o.services.Memory.initialize(sync=sync)
 
-		with o.services.Memory.read() as memory:
-			has_mode   = memory.has('system/tree_mode')
-			saved_mode = memory.get('system/tree_mode') if has_mode else None
-			has_data   = next(memory.keys(), None) is not None
-
-		if not has_mode:
-			saved_mode = False if has_data or tree_mode is None else tree_mode
-
-		if type(saved_mode) is not bool:
-			raise ValueError('Invalid stored tree mode')
-
-		if tree_mode is None or tree_mode == saved_mode:
-			if not has_mode:
-				o.services.Memory.set('system/tree_mode', saved_mode, None)
-		else:
-			raise ValueError('Tree mode does not match the existing ontology')
-
-		o.TREE_MODE = saved_mode
-
-		o.services.Id.initialize()
-		o.services.Route.initialize()
-		o.services.Garbage.initialize()
+		self._join_storage(tree_mode)
 
 		# Test carriers change the shared Tester class and stay outside fork startup.
 		# ----------------------------------------------------------------------

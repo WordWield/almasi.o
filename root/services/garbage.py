@@ -7,7 +7,7 @@
 from almasi import o
 class Garbage(o.Singleton):
 
-	# Initialize service
+	# Open legacy GC zones; Ontology owns the safe startup collection boundary.
 	# ----------------------------------------------------------------------
 	def initialize(self):
 		memory = o.services.Memory
@@ -15,7 +15,6 @@ class Garbage(o.Singleton):
 		self.refcounts = memory.zone('garbage/refcounts/')
 		self.garbage   = memory.zone('garbage/items/')
 
-		self.collect()
 
 	# Link holding edge
 	# ----------------------------------------------------------------------
