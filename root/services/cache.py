@@ -30,8 +30,6 @@ class Cache(o.Singleton):
 	# ----------------------------------------------------------------------
 	def register(self, entity):
 		if entity.id not in self.entities:
-			o.services.Memory.track_identity(entity)
-
 			if isinstance(entity, type):
 				if '__annotation__' in entity.__dict__:
 					annotation = entity.__annotation__.annotation
@@ -61,47 +59,41 @@ class Cache(o.Singleton):
 			elif entity is not None:
 				entity.__invalidate__()
 
-	# Restore registry identities before reloading affected committed values.
+	# Restore canonical identities and reload affected committed values.
 	# ----------------------------------------------------------------------
-	def restore(self, ids, identities):
-		if identities is not None:
-			memory  = o.services.Memory
-			restore = []
+	def restore(self, ids, removed):
+		memory  = o.services.Memory
+		removed = {} if removed is None else removed
+		ids     = {id for id in self.entities if type(id) is int} if ids is None else set(ids)
+		ids.update(removed)
 
-			for id, entity in identities.items():
+		restore = []
+		atoms   = []
+		others  = []
+
+		with memory.read():
+			for id in ids:
 				current = self.entities.get(id)
+				entity  = removed.get(id, current)
 
-				if memory.has(entity.__proto__):
-					if current is not entity:
-						if current is not None:
-							self.unregister(current)
+				if entity is not None:
+					if memory.has(entity.__proto__):
+						if current is not entity:
+							if current is not None:
+								self.unregister(current)
 
-						restore.append(entity)
-				elif current is not None:
-					self.unregister(current)
+							restore.append(entity)
 
-			for entity in restore:
-				self.register(entity)
+						# Dictionary key indexes depend on restored atomic values.
+						if not isinstance(entity, type) and entity.__class__.__is_atom__:
+							atoms.append(id)
+						else:
+							others.append(id)
+					elif current is not None:
+						self.unregister(current)
 
-			if ids is not None:
-				ids = set(ids)
-				ids.update(identities)
-
-		if ids is None:
-			ids = {id for id in self.entities if type(id) is int}
-
-		# Dictionary key indexes depend on the restored atomic values.
-		atoms  = []
-		others = []
-
-		for id in ids:
-			entity = self.entities.get(id)
-
-			if entity is not None:
-				if not isinstance(entity, type) and entity.__class__.__is_atom__:
-					atoms.append(id)
-				else:
-					others.append(id)
+		for entity in restore:
+			self.register(entity)
 
 		self.invalidate(atoms)
 		self.invalidate(others)
@@ -115,7 +107,7 @@ class Cache(o.Singleton):
 	# ----------------------------------------------------------------------
 	def unregister(self, entity):
 		if entity.id in self.entities:
-			o.services.Memory.track_identity(self.entities[entity.id])
+			o.services.Memory.track_removal(self.entities[entity.id])
 
 			if isinstance(entity, type):
 				if '__annotation__' in entity.__dict__:

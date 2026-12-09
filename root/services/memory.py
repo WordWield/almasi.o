@@ -25,26 +25,26 @@ class MemoryBatch:
 	# Create batch with lazily tracked rollback caches.
 	# ----------------------------------------------------------------------
 	def __init__(self, memory, write=True):
-		self.memory     = memory
-		self.write      = write
-		self.ctx        = None
-		self.tx         = None
-		self.depth      = 0
-		self.ids        = None
-		self.failed     = False
-		self.zones      = None
-		self.identities = None
+		self.memory = memory
+		self.write  = write
+		self.ctx    = None
+		self.tx     = None
+		self.depth  = 0
+		self.ids    = None
+		self.failed = False
+		self.zones  = None
+		self.removed = None
 
 	# Join an existing transaction or open a new outer transaction.
 	# ----------------------------------------------------------------------
 	def __enter__(self):
 		if self.tx is None:
-			self.ctx        = self.memory.env.begin(write=self.write)
-			self.tx         = self.ctx.__enter__()
-			self.ids        = [] if self.write else None
-			self.failed     = False
-			self.zones      = None
-			self.identities = None
+			self.ctx    = self.memory.env.begin(write=self.write)
+			self.tx     = self.ctx.__enter__()
+			self.ids    = [] if self.write else None
+			self.failed = False
+			self.zones  = None
+			self.removed = None
 
 		self.depth += 1
 		return self
@@ -71,8 +71,8 @@ class MemoryBatch:
 					self.ctx.__exit__(exc_type, exc, tb)
 					committed = exc_type is None
 			finally:
-				zones      = self.zones
-				identities = self.identities
+				zones   = self.zones
+				removed = self.removed
 
 				transactions = memory._transactions.__dict__
 
@@ -81,12 +81,12 @@ class MemoryBatch:
 				else:
 					transactions['read'] = None
 
-				self.ids        = None
-				self.failed     = False
-				self.zones      = None
-				self.identities = None
-				self.tx         = None
-				self.ctx        = None
+				self.ids    = None
+				self.failed = False
+				self.zones  = None
+				self.removed = None
+				self.tx     = None
+				self.ctx    = None
 
 				if not committed and self.write:
 					if zones is not None:
@@ -97,8 +97,8 @@ class MemoryBatch:
 							ids = set(ids)
 							ids.update(zone.owner_id for zone in zones if zone.owner_id is not None)
 
-					if ids is None or ids or identities:
-						o.services.Cache.restore(ids, identities)
+					if ids is None or ids or removed:
+						o.services.Cache.restore(ids, removed)
 
 
 			if committed and self.write and (ids is None or ids):
@@ -427,16 +427,16 @@ class Memory(o.Singleton):
 
 		return batch
 
-	# Preserve the first identity affected by registration in an open write.
+	# Retain the first removed canonical object until an open write finishes.
 	# ----------------------------------------------------------------------
-	def track_identity(self, entity):
+	def track_removal(self, entity):
 		batch = self._transactions.__dict__.get('write')
 
 		if batch is not None and batch.tx is not None:
-			if batch.identities is None:
-				batch.identities = {}
+			if batch.removed is None:
+				batch.removed = {}
 
-			batch.identities.setdefault(entity.id, entity)
+			batch.removed.setdefault(entity.id, entity)
 
 	# Get memory zone
 	# ----------------------------------------------------------------------
