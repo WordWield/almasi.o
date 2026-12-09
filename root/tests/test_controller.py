@@ -94,7 +94,6 @@ class TestController(o.Tester):
 				else:
 					assert result.id in overlap
 					assert received
-
 			finally:
 				resource.unsubscribe()
 

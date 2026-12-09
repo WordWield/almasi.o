@@ -76,6 +76,7 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 		if method is not None:
 			operation = method.__wrapped__
 			signature = self.__get_method_signature__(method_name)
+
 			with o.services.Id.track_creations() if resource is not None else nullcontext() as created:
 				bound = self._cast_arguments(inspect_signature(operation).bind, signature, (self,), arguments)
 

@@ -340,8 +340,9 @@ Its source-backed instances preserve singleton identity and native reload.
   are preserved. Only instance IDs newly allocated by argument conversion are
   excluded from that invocation's observation; existing input identities and
   class membership dependencies remain eligible. Dependencies are installed
-  after successful output conversion, without an intermediate subscription. O entities inside native composite results
-  are not separately traversed by this boundary. Unknown names raise
+  after successful output conversion, without an intermediate subscription.
+  O entities inside native composite results are not separately traversed
+  by this boundary. Unknown names raise
   AttributeError. Ordinary direct calls to exposed methods fail with RuntimeError.
 - StrictInputError from argument preparation describes the external input.
   StrictInputError escaping the operation body is an internal execution
