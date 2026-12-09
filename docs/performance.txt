@@ -1,5 +1,51 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
+Memory rollback coherence and shared entity invalidation (PR #45).
+Measured candidate O: 5170b354af02227f4b7227259def3f704178fbd5
+Baseline O: e26e7aa897c67f721eb802549e5cda0b58312465
+Core (both): c63ae9f13dc2c9bc0cad34d919168384673c57e2
+Loader (both): 42f45c8912ea48e07797378a94b159ad78a4bb11
+Measured: 2026-12-09 UTC
+Run: https://github.com/WordWield/almasi.o/actions/runs/48383980506/attempts/3
+Job: https://github.com/WordWield/almasi.o/actions/runs/48383980506/job/148591274409
+Python 3.11.14; self-hosted macOS runner.
+Expanded graph workload, five alternating rounds of 1000 iterations per revision.
+Medians in microseconds per iteration; lower is better.
+
+| Operation | Before (us/op) | After (us/op) | Delta |
+|---|---:|---:|---:|
+| list_getitem | 0.490 | 0.489 | -0.2% |
+| list_setitem | 58.960 | 59.433 | +0.8% |
+| dict_getitem | 0.952 | 0.869 | -8.7% |
+| dict_setitem | 63.148 | 63.624 | +0.8% |
+| object_attr_get | 0.038 | 0.038 | +0.2% |
+| object_attr_set | 173.612 | 135.569 | -21.9% |
+| object_create | 172.880 | 157.271 | -9.0% |
+| define | 135.785 | 136.060 | +0.2% |
+
+Attempt 2 showed regressions up to +7.1%, which did not reproduce in
+attempt 3. Attempt 1 overlapped native CI. Run-to-run and individual
+sample variation prevent attributing apparent general speedups to the
+rollback fix. No substantial persistent regression demonstrated.
+
+Targeted preserved direct instance enumeration:
+https://github.com/WordWield/almasi.o/actions/runs/48386668724
+Diagnostic branch 5a1f6f0ea665edf4e031f85e0e5503f24a55549d contains
+the measured candidate runtime unchanged and the prior diagnostic script.
+Same pinned Core and loader, seven alternating rounds, 1000 structured
+nodes, ten warm enumerations per round. Only the diagnostic control
+substitutes generic getattr for direct canonical cache resolution.
+- Cold: 16.612 -> 4.876 us/node, 3.407x speedup.
+- Warm: 5.225 -> 1.426 us/node, 3.664x speedup.
+- Both variants preserve 1000/1000 identities cold and warm.
+
+Native CI: 630 methods on each Python 3.11 and 3.13, all passed.
+https://github.com/WordWield/almasi.o/actions/runs/48383980615
+Frozen H11: 36/36 predicates passed, including independent reopen.
+The documentation-only record does not change runtime or dependencies.
+
+PREVIOUS PERFORMANCE RESULTS
+----------------------------------------------------------------------
 Deterministic Selection and canonical instance enumeration (PR #40).
 Measured candidate O: bb12f963214f70e87c2fe6cbdf9ee1b37c008c78
 Baseline O: f1c587b61c443c4dbff1548998811a378171365e
