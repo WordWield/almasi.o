@@ -53,22 +53,20 @@ class Cache(o.Singleton):
 		else:
 			entities = (self.entities.get(id) for id in ids)
 
-		# Restore atomic values before rebuilding indexes derived from them.
+		# Dictionary indexes depend on other entities' restored values.
 		# ----------------------------------------------------------------------
-		dependent = []
+		dicts = []
 
 		for entity in entities:
-			if entity is not None:
-				if getattr(type(entity), '__is_atom__', False):
-					entity.__invalidate__()
-				else:
-					dependent.append(entity)
-
-		for entity in dependent:
 			if isinstance(entity, type):
 				type(entity).__invalidate__(entity)
-			else:
+			elif isinstance(entity, o.Dict):
+				dicts.append(entity)
+			elif entity is not None:
 				entity.__invalidate__()
+
+		for entity in dicts:
+			entity.__invalidate__()
 
 	# Restore canonical identities and reload affected committed values.
 	# ----------------------------------------------------------------------
@@ -89,15 +87,15 @@ class Cache(o.Singleton):
 				current = self.entities.get(id)
 				entity  = removed.get(id, current)
 
-				if entity is not None:
-					if memory.has(entity.__proto__):
-						if current is not entity:
-							if current is not None:
-								self.unregister(current)
+				if entity is not None and not memory.has(entity.__proto__):
+					entity = None
 
-							restore.append(entity)
-					elif current is not None:
+				if current is not entity:
+					if current is not None:
 						self.unregister(current)
+
+					if entity is not None:
+						restore.append(entity)
 
 		for entity in restore:
 			self.register(entity)

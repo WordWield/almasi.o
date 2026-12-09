@@ -507,6 +507,46 @@ class TestMemory(o.Tester):
 		finally:
 			cls._restore_runtime(state)
 
+	# Restore inherited defaults without duplicating their field type.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_inherited_default_rollback(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Base   = o.T.extend('MemoryBaseRollbackProbe', value=o.F(int, default=1))
+			Child  = Base.extend('Child')
+			node   = Child()
+			memory = o.services.Memory
+
+			for original in (1, 2):
+				aborted = False
+
+				try:
+					with memory.write():
+						Child.value = 3
+						assert Child.value == node.value == 3
+						raise ValueError('rollback inherited default')
+				except ValueError as error:
+					aborted = str(error) == 'rollback inherited default'
+
+				assert aborted
+				assert Base.value == 1
+				assert Child.value == node.value == original
+				assert not Child.__zone__.has('_.value.type')
+				assert o.services.Entity.get(Child.id) is Child
+
+				if original == 1:
+					assert '_value' not in Child.__dict__
+					Child.value = 2
+				else:
+					assert Child.__dict__['_value'] == 2
+
+			o.services.Cache.invalidate([Child.id])
+			assert Child.value == node.value == 2
+		finally:
+			cls._restore_runtime(state)
+
 	# A key index must use restored atomic values regardless of owner order.
 	# ----------------------------------------------------------------------
 	@classmethod

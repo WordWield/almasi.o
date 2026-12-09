@@ -445,8 +445,7 @@ class TMeta(type(o.TReloadableModule)):
 		default = field.get('default', UNDEFINED)
 
 		if cls.__proto__ != ROOT_PROTO:
-			type_id  = field['type']
-			type_cls = o.services.Entity.get(type_id)
+			type_cls = o.services.Entity.get(field['type']) if 'type' in field else getattr(cls._, name).type
 			cls.__annotations__[name] = getattr(type_cls, '__annotation__', type_cls)
 
 		if default is not UNDEFINED:
@@ -455,11 +454,10 @@ class TMeta(type(o.TReloadableModule)):
 	# Restore the persisted class view without replacing its Python identity.
 	# ----------------------------------------------------------------------
 	def __invalidate__(cls):
-		zone   = cls.__zone__
-		memory = o.services.Memory
+		zone = cls.__zone__
 		zone.cache.clear()
 
-		with memory.read():
+		with o.services.Memory.read() as memory:
 			if memory.has(cls.__proto__):
 				fields = type(cls).__read__(cls)
 
