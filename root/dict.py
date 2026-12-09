@@ -135,11 +135,13 @@ class Dict(o.T):
 				self.__link__(value_child, check_only=True, pending=pending)
 
 			if key_id is UNDEFINED:
-				self.__link__(key_child)
+				if o.TREE_MODE:
+					self.__link__(key_child)
+
 				key_id = key_child.id
 				self.__key_ids__[self._key_id(key_child)] = key_id
 
-			if old_value_id != value_child.id:
+			if o.TREE_MODE and old_value_id != value_child.id:
 				self.__link__(value_child)
 
 				if old_value_id is not UNDEFINED:
@@ -153,18 +155,20 @@ class Dict(o.T):
 	# Delete dict item
 	# ----------------------------------------------------------------------
 	def __delitem__(self, key):
-		key_id = self._item_key_id(key)
+		with o.services.Memory.write():
+			key_id = self._item_key_id(key)
 
-		if key_id in self.__items__:
-			with o.services.Memory.write():
-				self.__unlink__(o.services.Entity.get(key_id))
-				self.__unlink__(o.services.Entity.get(self.__items__[key_id]))
+			if key_id in self.__items__:
+				if o.TREE_MODE:
+					self.__unlink__(o.services.Entity.get(key_id))
+					self.__unlink__(o.services.Entity.get(self.__items__[key_id]))
+
 				del self.__key_ids__[self._key_id(key)]
 				items = dict(self.__items__)
 				del items[key_id]
 				self.__save_items__(items)
-		else:
-			raise KeyError(key)
+			else:
+				raise KeyError(key)
 
 	# Check dict key
 	# ----------------------------------------------------------------------
@@ -200,9 +204,6 @@ class Dict(o.T):
 		new_items   = {}
 		key_ids     = {}
 		children    = []
-		additions   = []
-		old_items   = self.__dict__.get('__items__', {})
-		remaining   = Counter(list(old_items.keys()) + list(old_items.values()))
 		key_type    = o.T if self.__class__.__annotation__.key is None else o.TMeta.__embody__(self.__class__.__annotation__.key.annotation)
 		value_type  = o.T if self.__class__.__annotation__.value is None else o.TMeta.__embody__(self.__class__.__annotation__.value.annotation)
 
@@ -211,32 +212,36 @@ class Dict(o.T):
 				key_child   = o.services.Entity.cast(key_type, key)
 				value_child = o.services.Entity.cast(value_type, item)
 
-				children.extend((key_child, value_child))
+				if o.TREE_MODE:
+					children.extend((key_child, value_child))
+
 				new_items[key_child.id] = value_child.id
 				key_ids[self._key_id(key_child)] = key_child.id
 
-			for child in children:
-				if remaining[child.id] > 0:
-					remaining[child.id] -= 1
-				else:
-					additions.append(child)
-
 			if o.TREE_MODE:
-				pending = set()
+				old_items = self.__dict__.get('__items__', {})
+				remaining = Counter(list(old_items.keys()) + list(old_items.values()))
+				additions = []
+				pending   = set()
+
+				for child in children:
+					if remaining[child.id] > 0:
+						remaining[child.id] -= 1
+					else:
+						additions.append(child)
 
 				for child in additions:
 					self.__link__(child, check_only=True, pending=pending)
 
-			for child in additions:
-				self.__link__(child)
+				for child in additions:
+					self.__link__(child)
 
-			for old_id, count in remaining.items():
-				for _ in range(count):
-					self.__unlink__(o.services.Entity.get(old_id))
+				for old_id, count in remaining.items():
+					for _ in range(count):
+						self.__unlink__(o.services.Entity.get(old_id))
 
 			self.__save_items__(new_items)
-
-		object.__setattr__(self, '__key_ids__', key_ids)
+			object.__setattr__(self, '__key_ids__', key_ids)
 
 	# ======================================================================
 	# PUBLIC METHODS

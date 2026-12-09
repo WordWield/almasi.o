@@ -77,7 +77,6 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 		
 		with o.services.Memory.write():
 			field    = self.__class__._.__getattr__(name)
-			old_id   = self.__zone__.get(name, UNDEFINED)
 			is_null = value is None or isinstance(value, o.Null)
 
 			if is_null and getattr(field, 'default', UNDEFINED) is None:
@@ -88,10 +87,14 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 			child_id = child.id
 			value    = o.services.Entity.value(child_id)
 
-			if old_id != child_id:
-				self.__link__(child)
-				if old_id is not UNDEFINED:
-					self.__unlink__(o.services.Entity.get(old_id))
+			if o.TREE_MODE:
+				old_id = self.__zone__.get(name, UNDEFINED)
+
+				if old_id != child_id:
+					self.__link__(child)
+
+					if old_id is not UNDEFINED:
+						self.__unlink__(o.services.Entity.get(old_id))
 
 			self.__zone__.set(name, child_id)
 
@@ -166,7 +169,9 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 			child_id = self.__zone__.get(name, UNDEFINED)
 			if child_id is UNDEFINED:
 				raise AttributeError(name)
-			self.__unlink__(o.services.Entity.get(child_id))
+			if o.TREE_MODE:
+				self.__unlink__(o.services.Entity.get(child_id))
+
 			self.__zone__.unset(name)
 
 		if name in self.__dict__:

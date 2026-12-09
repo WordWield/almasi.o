@@ -78,3 +78,20 @@ Production integration requires a race-free protocol covering cold reads, constr
 Before merge, run the complete standard O benchmark against the same current master and dependency revisions. Ordinary hot-path gains must be measured, not inferred from a historical experiment.
 
 Tree-mode live child parent retention is now represented as a reachability edge. Native live tree-mode acceptance is still required.
+
+## Third production increment: eliminate graph-only obsolete work
+
+CI 48371455805 verified 617 existing native methods plus two experimental tests on each of Python 3.11 and 3.13. Benchmark 48371455720 measured List write 60.698 → 38.044 µs, Dict write 60.813 → 40.234 µs, attribute write 167.182 → 102.186 µs, construction 151.662 → 144.730 µs. Read measurements were List 0.514 → 0.500 µs, Dict 0.907 → 0.914 µs, attribute 0.038 → 0.041 µs. Final non-regression requires repeat measurements.
+
+After eliminating refcounts, graph-mode link/unlink have no remaining effect. Do not materialize an old child just to invoke a no-op. Only tree mode computes edge additions/removals and invokes topology validation. Preserve all existing persistence and commit notifications. Move mutable collection state acquisition inside the existing write scope (including Dict deletion lookup and tree replacement edge accounting); publish the reconstructed Dict key index inside the same scope.
+
+## Automatic live GC: necessary synchronization boundaries
+
+Two native negative witnesses are added, without relaxing the first-stage acceptance:
+
+1. A suspended List iterator retains an old native array of integer IDs, not the O wrappers. After deletion, compaction, collection and Cache refresh, resuming the iterator can yield Undefined. Refreshing Cache is not enough to cover state previously extracted from it. List/Dict iterators and class enumeration need either a verified invalidation contract or retention of their outstanding identities; do not silently change their public semantics.
+2. A cyclic native Python Holder has a finalizer that retains its O wrapper and calls Entity.get. The current evacuation compactor clears Cache aliases before native GC. Weak references to the unreachable isolate may be cleared before finalization; reentry can construct a second wrapper with the same ID. Merely holding a reentrant lock while evacuating Cache cannot guarantee identity. Arbitrary finalizers must be accommodated before this compactor can run automatically.
+
+The production boundary must cover complete cold materialization (including subclass initialization), registry transitions and invalidation, and acquisition/publication of mutable collection state. It must also account for outstanding identity-only readers and finalizer reentry. Ordinary cached attribute reads need not acquire a GC lock if all live wrappers remain canonical and their durable closure is retained. These are necessary conditions, not a claim that the full sufficient protocol has been proved. The tree live-parent regression separately exercises the chosen conservative parent-retention policy.
+
+Automatic live GC remains disabled. Do not add a timer around the experimental compactor or treat transport acknowledgments as proof of process quiescence. The negative witnesses deliberately demonstrate current experimental limitations; their green status is not live-GC acceptance.
