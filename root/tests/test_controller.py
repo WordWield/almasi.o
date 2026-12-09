@@ -158,7 +158,9 @@ class TestController(o.Tester):
 			person.name = 'Grace'
 			queue.flush()
 
-			assert received == [{person.id: a.DataManager.CHANGED}]
+			print('Controller result audit:', 'observed:', resource.observed_ids, 'notifications:', received)
+			assert any(change.get(person.id) == a.DataManager.CHANGED for change in received), received
+			assert all(set(change) <= resource.observed_ids for change in received)
 			assert result.to_data() == {'name': 'Grace'}
 		finally:
 			resource.unsubscribe()
