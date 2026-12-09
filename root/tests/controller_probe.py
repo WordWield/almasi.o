@@ -9,7 +9,7 @@
 # Delegates: Invocation and validation to Controller.
 # ==============================================================================
 
-from almasi import o
+from almasi import a, o
 
 Person = o.T.extend('ControllerProbePerson', name=str)
 
@@ -51,6 +51,17 @@ class ControllerProbe(o.base.Controller):
 		person : Person  # Existing observed person.
 	) -> o.Dict:
 		return {'name': name.to_data(), 'person': person.name}
+
+	# Return a native file description while observing its physical source.
+	# ----------------------------------------------------------------------
+	async def describe_file(
+		self,
+		path: o.Str  # Physical source path.
+	) -> o.Dict:
+		path = path.to_data()
+		file = a.File(o, path, 'tests.controller_source')
+
+		return {'source': file.read()}
 
 	# Supply a no-result operation.
 	# ----------------------------------------------------------------------
