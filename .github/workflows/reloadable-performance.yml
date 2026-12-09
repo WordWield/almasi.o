@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: b7dde8937e9527f9a473bc57a5939312934863bb
+          ref: c63ae9f13dc2c9bc0cad34d919168384673c57e2
           path: core
 
       - name: Checkout baseline Core

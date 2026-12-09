@@ -12,7 +12,7 @@
 import tempfile
 
 from queue         import Queue
-from time          import sleep
+from time          import monotonic, sleep
 from unittest.mock import Mock
 
 from almasi import a, o
@@ -21,6 +21,23 @@ from almasi import a, o
 class TestResource(o.Tester):
 
 	RUNTIME_PREFIX = 'o_resource_'
+
+	# ======================================================================
+	# PRIVATE METHODS
+	# ======================================================================
+
+	# Require the O event independently of asynchronous file invalidations.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _wait_object_change(received, identifier, path):
+		deadline = monotonic() + 5
+		change   = received.get(timeout=5)
+
+		while change == {path: a.DataManager.CHANGED} and monotonic() < deadline:
+			print('Mixed source file notification before O delivery:', change)
+			change = received.get(timeout=max(0, deadline - monotonic()))
+
+		assert change == {identifier: a.DataManager.CHANGED}, change
 
 	# ======================================================================
 	# PUBLIC METHODS
@@ -148,10 +165,10 @@ class TestResource(o.Tester):
 					sleep(0.5)
 
 					item.value = 8
-					assert received.get(timeout=5) == {item.id: a.DataManager.CHANGED}
+					cls._wait_object_change(received, item.id, path)
 
 					service.submit(None, is_local=True)
-					assert received.get(timeout=5) == {item.id: a.DataManager.CHANGED}
+					cls._wait_object_change(received, item.id, path)
 					assert resource.observed_ids == {path, item.id}
 
 					directory.save('settings.json', 2)
