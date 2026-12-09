@@ -82,7 +82,7 @@ class TestController(o.Tester):
 	@classmethod
 	def test_observed_invocation(cls):
 		probe = o.tests.ControllerProbe
-		o.V.controller_observed = o.Int(19)
+		o.V.controller_observed = 19
 
 		value    = o.Int(23)
 		resource = a.Resource()
@@ -93,7 +93,7 @@ class TestController(o.Tester):
 			assert result.to_data() == 42
 			assert value.id not in resource.observed_ids
 			assert result.id not in resource.observed_ids
-			assert o.V.controller_observed.id in resource.observed_ids
+			assert o.V.id in resource.observed_ids
 			assert not resource.is_paused
 			assert resource.callback is None
 

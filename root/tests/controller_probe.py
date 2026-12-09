@@ -44,7 +44,7 @@ class ControllerProbe(o.base.Controller):
 		self,
 		value: o.Int  # Input to exclude from observed dependencies.
 	) -> o.Int:
-		return value.to_data() + o.V.controller_observed.to_data()
+		return value.to_data() + o.V.controller_observed
 
 	# Convert a native result into its declared O type.
 	# ----------------------------------------------------------------------
