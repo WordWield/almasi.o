@@ -47,6 +47,8 @@ Each runtime accepts one `start()` attempt; repeated calls raise `RuntimeError`,
 
 Each started ontology and fork has separate runtime state, classes, service instances and persistence. Numeric IDs can collide across independent forks; combined observation of independent stores is not guaranteed. Global uniqueness remains deferred. See [architecture.fork.md](architecture.fork.md).
 
+Unlinking an instance removes its persistent holding relation but does not immediately delete its storage. The exclusive first startup after all previous runtime participants have terminated reclaims instances outside the closure of `o.V`. Later startups of the same active ontology do not collect. Explicit `drop()` retains its existing contract. An application that requires persistence across complete reloads must retain its objects through the root. Automatic live reclamation is not enabled in this increment.
+
 ### Declare data and access the persistent graph
 
 ```python

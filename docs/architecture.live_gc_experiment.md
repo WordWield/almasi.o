@@ -55,6 +55,12 @@ Refcount hooks, propagation, stored candidates and instance refcount slots are d
 
 This increment does not authorize automatic live sweeping. Garbage.collect is an internal maintenance operation and requires an externally established safe interval and complete roots; it is not an application API. A coordinated runtime upgrade is required before opening the same ontology from multiple processes.
 
+## Runtime integration audit
+
+Native CI 48370944155 identified a legacy global collection call in Job.erase(). Job owns the removal of the job from its rooted registry and the erasure of its files, not the reclamation of the ontology. Remove the call; an erased Job handle still raises ReferenceError through its existing registry contract. Physical reclamation is deferred to the next safe maintenance interval. The existing job lifecycle tests remain and a regression covers an unrelated detached live instance during erasure.
+
+Benchmark 48370943962 reported median list writes 56.874 → 37.982 µs, dictionary writes 58.668 → 41.580 µs, attribute writes 134.648 → 89.258 µs, construction 148.061 → 125.380 µs, list reads 0.504 → 0.504 µs, dictionary reads 0.906 → 0.929 µs, attribute reads 0.039 → 0.039 µs. These are measured first-runtime-increment results, not final acceptance; automatic live synchronization is not included.
+
 ## Minimal production direction (remaining work)
 
 - Garbage: retain the single rooted transactional collection; no reference counts or candidate propagation remain on the mutation path.

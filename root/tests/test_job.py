@@ -151,7 +151,11 @@ async def first():
 		else:
 			raise AssertionError('Artifact failure was swallowed')
 	assert third.status == 'failed' and third.completed == ('first',)
+	# Erasing a job must not collect unrelated live detached entities.
+	detached = o.Dict({'value': 19})
 	third.erase()
+	assert detached['value'] == 19
+	assert o.services.Id.has(detached.id)
 
 async def reopened():
 	job = Trial('001')
