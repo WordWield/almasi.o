@@ -358,3 +358,293 @@ removed = Collector.collect(roots)
 assert identifier not in removed
 assert resolved[0]['value'] == 31
 ''')
+
+	# Force an acquisition after refcount admission but before alias removal.
+	# A green result reproduces the race, not an atomicity guarantee.
+	# ----------------------------------------------------------------------
+	def test_native_eviction_atomicity_witness(self):
+		self._run('''
+import inspect
+import sys
+import threading
+
+from types import SimpleNamespace
+
+from almasi import o
+from collector import Collector
+
+type(o).__app__ = SimpleNamespace(__lib_path__=sys.argv[1])
+o.start()
+
+node       = o.Dict({'value': 37})
+identifier = node.id
+
+del node
+
+acquire  = threading.Event()
+acquired = threading.Event()
+retained = []
+
+def read():
+	assert acquire.wait(10)
+	retained.append(o.services.Entity.get(identifier))
+	acquired.set()
+
+worker = threading.Thread(target=read)
+worker.start()
+
+method       = Collector.compact_conservatively
+source, line = inspect.getsourcelines(method)
+eviction     = line + next(
+	index for index, text in enumerate(source)
+	if text.strip() == 'del entities[identifier]'
+)
+
+def trace(frame, event, arg):
+	if frame.f_code is method.__code__ and event == 'line' and frame.f_lineno == eviction:
+		if frame.f_locals['identifier'] == identifier:
+			acquire.set()
+			assert acquired.wait(10)
+
+	return trace
+
+interval = sys.getswitchinterval()
+sys.setswitchinterval(1000)
+sys.settrace(trace)
+
+try:
+	roots = method()
+finally:
+	sys.settrace(None)
+	sys.setswitchinterval(interval)
+	acquire.set()
+	worker.join(10)
+
+assert not worker.is_alive()
+assert len(retained) == 1
+assert retained[0].id == identifier
+assert identifier not in roots
+assert identifier not in o.services.Cache.entities
+
+replacement = o.services.Entity.get(identifier)
+assert replacement.id == retained[0].id
+assert replacement is not retained[0]
+assert replacement['value'] == retained[0]['value'] == 37
+''')
+
+	# Preserve original native iterator snapshots without adding a pin to reads.
+	# Cover both Dict iteration forms and class instance enumeration.
+	# ----------------------------------------------------------------------
+	def test_native_iterator_roots(self):
+		self._run('''
+import gc
+import sys
+
+from types import SimpleNamespace
+
+from almasi import o
+from collector import Collector
+
+type(o).__app__ = SimpleNamespace(__lib_path__=sys.argv[1])
+o.start()
+
+items = o.List([o.Dict({'first': 1}), o.Dict({'second': 2})])
+table = o.Dict({'first': 11, 'second': 22})
+
+o.V.items = items
+o.V.table = table
+
+iterator = iter(items)
+first    = next(iterator)
+list_id  = items[1].id
+
+keys  = table.keys()
+pairs = table.items()
+
+assert next(keys) == 'first'
+assert next(pairs) == ('first', 11)
+
+data = o.services.Memory.get(f'{table.__proto__}.__items__')
+dict_ids = {
+	int.from_bytes(data[offset:offset + 8], 'little')
+	for offset in (16, 24)
+}
+
+Node = o.T.extend('GcIteratorNode', value=int)
+a    = Node(value=51)
+b    = Node(value=52)
+ids  = {a.id, b.id}
+
+instances = iter(Node)
+first_node = next(instances)
+other_id   = next(iter(ids - {first_node.id}))
+
+del a, b
+del items[1]
+del table['second']
+
+roots = Collector.compact_conservatively()
+pins  = Collector.get_iterator_roots()
+
+assert pins is not None
+assert {list_id, other_id} | dict_ids <= pins
+assert list_id not in roots
+assert other_id not in roots
+assert dict_ids.isdisjoint(roots)
+
+removed = Collector.collect(roots | pins)
+
+assert ({list_id, other_id} | dict_ids).isdisjoint(removed)
+assert next(iterator)['second'] == 2
+assert next(keys) == 'second'
+assert next(pairs) == ('second', 22)
+assert next(instances).id == other_id
+
+iterator.close()
+keys.close()
+pairs.close()
+instances.close()
+
+o.services.Cache.invalidate_all()
+
+roots = Collector.compact_conservatively()
+pins  = Collector.get_iterator_roots()
+
+assert pins is not None
+assert ({list_id, other_id} | dict_ids).isdisjoint(pins)
+
+removed = Collector.collect(roots | pins)
+
+assert {list_id, other_id} | dict_ids <= removed
+assert list(items) == [first]
+assert list(table.items()) == [('first', 11)]
+assert first_node.value in (51, 52)
+''')
+
+	# Refuse to infer complete iterator roots from a frozen GC generation.
+	# ----------------------------------------------------------------------
+	def test_frozen_iterator_roots(self):
+		self._run('''
+import gc
+import sys
+
+from types import SimpleNamespace
+
+from almasi import o
+from collector import Collector
+
+type(o).__app__ = SimpleNamespace(__lib_path__=sys.argv[1])
+o.start()
+
+items    = o.List([1, 2])
+iterator = iter(items)
+
+assert next(iterator) == 1
+
+gc.freeze()
+
+try:
+	assert gc.get_freeze_count() > 0
+	assert Collector.get_iterator_roots() is None
+	assert next(iterator) == 2
+finally:
+	gc.unfreeze()
+
+assert Collector.get_iterator_roots() is not None
+''')
+
+	# Independently inspect committed LMDB keys while the original O is alive.
+	# No O startup or cache lookup may participate in the verification.
+	# ----------------------------------------------------------------------
+	def test_independent_storage_reclamation(self):
+		self._run('''
+import json
+import subprocess
+import sys
+
+from types import SimpleNamespace
+
+from almasi import o
+from collector import Collector
+
+type(o).__app__ = SimpleNamespace(__lib_path__=sys.argv[1])
+o.start()
+
+rooted = o.Dict({'rooted': 61})
+live   = o.Dict({'live': 62})
+unused = o.Dict({'unused': 63})
+a      = o.List([])
+b      = o.List([a])
+
+a.append(b)
+o.V.rooted = rooted
+
+data = o.services.Memory.get(f'{unused.__proto__}.__items__')
+lost = {
+	unused.id,
+	a.id,
+	b.id,
+	int.from_bytes(data[:8], 'little'),
+	int.from_bytes(data[8:], 'little'),
+}
+
+retained = {rooted.id, live.id, o.V.id}
+records  = {
+	str(identifier): o.services.Id.get(identifier)
+	for identifier in lost | retained
+}
+
+reader = (
+	'import json, lmdb, sys\\n'
+	'env = lmdb.open(sys.argv[1], readonly=True, create=False, lock=True)\\n'
+	'records = json.loads(sys.argv[2])\\n'
+	'result = {}\\n'
+	'with env.begin() as tx:\\n'
+	'    for identifier, proto in records.items():\\n'
+	'        prefix = (proto + ".").encode()\\n'
+	'        cursor = tx.cursor()\\n'
+	'        zone = {}\\n'
+	'        if cursor.set_range(prefix):\\n'
+	'            for key, value in cursor:\\n'
+	'                if not key.startswith(prefix):\\n'
+	'                    break\\n'
+	'                zone[key.decode()] = value.hex()\\n'
+	'        identity = tx.get(("ids/" + identifier).encode())\\n'
+	'        record = tx.get(proto.encode())\\n'
+	'        result[identifier] = [identity.hex() if identity else None, record.hex() if record else None, zone]\\n'
+	'env.close()\\n'
+	'print(json.dumps(result))\\n'
+)
+
+def read_storage():
+	result = subprocess.run(
+		[sys.executable, '-c', reader, o.services.Memory.path, json.dumps(records)],
+		capture_output=True, text=True, timeout=15,
+	)
+	assert result.returncode == 0, result.stdout + result.stderr
+	return json.loads(result.stdout)
+
+before = read_storage()
+
+assert all(before[str(identifier)][0] is not None for identifier in lost | retained)
+assert all(before[str(identifier)][1] is not None for identifier in lost | retained)
+assert all(before[str(identifier)][2] for identifier in lost | retained)
+
+del unused, a, b
+
+roots = Collector.compact_conservatively()
+pins  = Collector.get_iterator_roots()
+
+assert pins is not None
+
+removed = Collector.collect(roots | pins)
+after   = read_storage()
+
+assert lost <= removed
+assert retained.isdisjoint(removed)
+assert all(after[str(identifier)] == [None, None, {}] for identifier in lost)
+assert all(after[str(identifier)] == before[str(identifier)] for identifier in retained)
+assert o.V.rooted is rooted
+assert rooted['rooted'] == 61
+assert live['live'] == 62
+''')

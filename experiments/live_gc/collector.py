@@ -98,6 +98,53 @@ class Collector:
 			if type(key) is int and not isinstance(entity, type)
 		}
 
+	# Protect IDs retained by native iterator snapshots without instrumenting reads.
+	# Requires quiescent CPython; a frozen GC generation makes inspection incomplete.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def get_iterator_roots() -> set[int] | None:
+		roots = None
+
+		if gc.get_freeze_count() == 0:
+			iterator_types = (
+				type(iter([])),
+				type(iter({})),
+				type(iter({}.items())),
+				type(iter(set())),
+			)
+			records = {}
+			versions = {}
+
+			with o.services.Memory.read() as memory:
+				for key, proto in memory.items('ids/'):
+					version = proto.rsplit('.', 1)[-1]
+
+					if o.TMeta.is_instance_version(version) and memory.has(proto):
+						identifier = int(key.rsplit('/', 1)[1])
+						records[identifier] = proto
+						versions.setdefault(version, set()).add(identifier)
+
+			roots = set()
+
+			for obj in gc.get_objects():
+				if type(obj) in iterator_types:
+					for snapshot in gc.get_referents(obj):
+						if type(snapshot) is dict:
+							for key, value in snapshot.items():
+								if type(key) is int and key in records:
+									roots.add(key)
+
+								if type(value) is int and value in records:
+									roots.add(value)
+						elif type(snapshot) in (list, set):
+							for value in snapshot:
+								if type(value) is int and value in records:
+									roots.add(value)
+								elif type(value) is str and value in versions:
+									roots.update(versions[value])
+
+		return roots
+
 	# Delegate the tested sweep to the single production reachability implementation.
 	# ----------------------------------------------------------------------
 	@staticmethod
