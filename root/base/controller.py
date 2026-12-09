@@ -76,10 +76,11 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 		if method is not None:
 			operation = method.__wrapped__
 			signature = self.__get_method_signature__(method_name)
-			bound     = self._cast_arguments(inspect_signature(operation).bind, signature, (self,), arguments)
+			with o.services.Id.track_creations() if resource is not None else nullcontext() as created:
+				bound = self._cast_arguments(inspect_signature(operation).bind, signature, (self,), arguments)
 
 			try:
-				with a.services.Tracker.track_reads(resource) if resource is not None else nullcontext():
+				with a.services.Tracker.track_reads() if resource is not None else nullcontext() as reads:
 					output = await operation(*bound.args, **bound.kwargs)
 
 					if resource is not None and isinstance(output, o.T):
@@ -88,6 +89,17 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 				raise RuntimeError(str(error)) from error
 
 			result = self._cast_output(signature, output)
+
+			if resource is not None:
+				ids = reads.observed_ids - created
+
+				if resource.observed_ids != ids:
+					callback = resource.callback
+					resource.unsubscribe()
+					resource.observed_ids = ids
+
+					if callback is not None and ids:
+						resource.subscribe(callback)
 		else:
 			controller_name = a.String.camel_to_snake(type(self).__name__)
 			raise AttributeError(f'Unknown controller method: {controller_name}.{method_name}')

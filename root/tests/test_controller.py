@@ -64,22 +64,37 @@ class TestController(o.Tester):
 				queue.flush()
 				overlap = resource.observed_ids & writes.observed_ids
 
+				print('Controller observation audit:', 'body' if observed else 'wrapper',
+					'typed' if name is typed_name else 'native',
+					'overlap:', len(overlap), 'notifications:', len(received))
+
 				assert data == {'name': 'main', 'person': 'Ada'}
 				assert person.id in resource.observed_ids
 
 				if observed:
 					assert result.id not in resource.observed_ids
-				else:
-					assert result.id in overlap
-
-				if name is typed_name:
-					assert typed_name.id in resource.observed_ids
 					assert not overlap
 					assert not received
 
-				print('Controller observation audit:', 'body' if observed else 'wrapper',
-					'typed' if name is typed_name else 'native',
-					'overlap:', len(overlap), 'notifications:', len(received))
+					for _ in range(3):
+						assert (await probe.__invoke__('describe', resource, name=name, person=person)).to_data() == data
+						queue.flush()
+						assert not received
+
+					print('Repeated controller reads produced no notifications')
+
+					person.name = 'Grace'
+					queue.flush()
+					assert any(change.get(person.id) == a.DataManager.CHANGED for change in received)
+					person.name = 'Ada'
+					queue.flush()
+
+					if name is typed_name:
+						assert typed_name.id in resource.observed_ids
+				else:
+					assert result.id in overlap
+					assert received
+
 			finally:
 				resource.unsubscribe()
 
@@ -133,6 +148,28 @@ class TestController(o.Tester):
 	@classmethod
 	def test_observed_invocation(cls):
 		asyncio.run(cls._compare_observed_invocation())
+
+	# Distinguish new argument instances from existing entities linked by casts.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_observed_argument_identity(cls):
+		probe       = o.tests.ControllerProbe
+		person_type = probe.__get_method_signature__('identify')['inputs']['person']['type']
+		person      = person_type(name='Ada')
+		resource    = a.Resource()
+
+		with o.services.Id.track_creations() as created:
+			container = o.Dict({'person': person})
+			assert container['person'] is person
+
+		assert container.id in created
+		assert person.id not in created
+		assert person_type.id not in created
+
+		result = asyncio.run(probe.__invoke__('identify', resource, person={'name': 'Ada'}, age=42))
+
+		assert result.to_data() == {'name': 'Ada'}
+		assert result.id not in resource.observed_ids
 
 	# Retain the dependencies and identity of an existing returned O entity.
 	# ----------------------------------------------------------------------
