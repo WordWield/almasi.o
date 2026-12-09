@@ -78,6 +78,11 @@ jobs:
           ALMASI_PATH: ${{ env.CI_ROOT }}
         run: python -m unittest discover -s o/experiments/live_gc -v
 
+      - name: Measure passive ontology monitoring
+        env:
+          ALMASI_PATH: ${{ env.CI_ROOT }}
+        run: python -m unittest discover -s o/experiments/monitor -v
+
       - name: Clean isolated local environment
         if: always()
         run: |
