@@ -396,6 +396,193 @@ class TestMemory(o.Tester):
 		finally:
 			cls._restore_memory(state)
 
+	# Restore native values, membership and canonical identities after abort.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_object_rollback_coherence(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Model    = o.T.extend('MemoryRollbackProbe', value=int)
+			first    = Model(value=1)
+			second   = Model(value=2)
+			sequence = o.List([first, second])
+			mapping  = o.Dict({first: 10, second: 20})
+			victim   = Model(value=3)
+			memory   = o.services.Memory
+			members  = set(o.Selection(Model).ids)
+			aborted  = False
+
+			try:
+				with memory.write():
+					first.value = 11
+					sequence[0] = second
+					sequence.append(first)
+					del sequence[1]
+					mapping[first] = 30
+					del mapping[second]
+					created = Model(value=4)
+					mapping[created] = 40
+					victim.drop()
+
+					assert first.value == 11
+					assert sequence[0] is second and sequence[1] is first
+					assert mapping[first] == 30
+					assert mapping[created] == 40
+					assert victim.id not in o.Selection(Model).ids
+					raise ValueError('rollback')
+			except ValueError as error:
+				aborted = str(error) == 'rollback'
+
+			assert aborted
+			assert first.value == 1
+			assert sequence[0] is first and sequence[1] is second
+			assert len(sequence) == 2
+			assert mapping[first] == 10 and mapping[second] == 20
+			assert created not in mapping and len(mapping) == 2
+			assert set(o.Selection(Model).ids) == members
+			assert o.services.Entity.get(victim.id) is victim
+			assert o.services.Entity.get(first.id) is first
+			assert o.services.Entity.get(created.id) is UNDEFINED
+
+			replacement = Model(value=5)
+			assert replacement.id == created.id
+			assert o.services.Entity.get(replacement.id) is replacement
+			assert replacement is not created
+
+			with memory.write():
+				first.value = 12
+				sequence.append(replacement)
+				mapping[replacement] = 50
+				victim.drop()
+
+			assert first.value == 12
+			assert sequence[2] is replacement
+			assert mapping[replacement] == 50
+			assert o.services.Entity.get(victim.id) is UNDEFINED
+		finally:
+			cls._restore_runtime(state)
+
+
+	# Restore class defaults, field publication and version after abort.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_class_rollback_coherence(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Model   = o.T.extend('MemoryClassRollbackProbe', value=o.F(int, default=1), optional=o.F(str, default='old'))
+			node    = Model()
+			version = Model.__version__
+			memory  = o.services.Memory
+			aborted = False
+
+			try:
+				with memory.write():
+					Model.value = 2
+					del Model.optional
+					Model.extra = o.F(int, default=3)
+					created = Model()
+
+					assert node.value == 2
+					assert Model.extra == 3
+					assert Model.__version__ == version + 1
+					raise ValueError('rollback class')
+			except ValueError as error:
+				aborted = str(error) == 'rollback class'
+
+			assert aborted
+			assert Model.value == node.value == 1
+			assert Model.optional == node.optional == 'old'
+			assert Model.__annotations__.keys() == {'value', 'optional'}
+			assert not hasattr(Model, 'extra') and '_extra' not in Model.__dict__
+			assert Model.__version__ == version
+			assert o.services.Entity.get(Model.id) is Model
+			assert o.services.Entity.get(created.id) is UNDEFINED
+
+			with memory.write():
+				Model.value = 4
+
+			assert Model.value == node.value == 4
+		finally:
+			cls._restore_runtime(state)
+
+	# Restore inherited defaults without duplicating their field type.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_inherited_default_rollback(cls):
+		state = cls._patch_runtime()
+
+		try:
+			Base   = o.T.extend('MemoryBaseRollbackProbe', value=o.F(int, default=1))
+			Child  = Base.extend('Child')
+			node   = Child()
+			memory = o.services.Memory
+
+			for original in (1, 2):
+				aborted = False
+
+				try:
+					with memory.write():
+						Child.value = 3
+						assert Child.value == node.value == 3
+						raise ValueError('rollback inherited default')
+				except ValueError as error:
+					aborted = str(error) == 'rollback inherited default'
+
+				assert aborted
+				assert Base.value == 1
+				assert Child.value == node.value == original
+				assert not Child.__zone__.has('_.value.type')
+				assert o.services.Entity.get(Child.id) is Child
+
+				if original == 1:
+					assert '_value' not in Child.__dict__
+					Child.value = 2
+				else:
+					assert Child.__dict__['_value'] == 2
+
+			o.services.Cache.invalidate([Child.id])
+			assert Child.value == node.value == 2
+		finally:
+			cls._restore_runtime(state)
+
+	# A key index must use restored atomic values regardless of owner order.
+	# ----------------------------------------------------------------------
+	@classmethod
+	def test_atomic_key_invalidation_order(cls):
+		state = cls._patch_runtime()
+
+		try:
+			key     = o.Str('old')
+			mapping = o.Dict({key: 7})
+			memory  = o.services.Memory
+			cache   = o.services.Cache
+
+			key.__cast_in__('staged')
+			memory.set(f'{key.__proto__}.__value__', 'old', [])
+			assert key.__value__ == 'staged'
+			cache.invalidate([mapping.id, key.id])
+
+			assert key.__value__ == 'old'
+			assert mapping['old'] == 7 and 'staged' not in mapping
+
+			aborted = False
+
+			try:
+				with memory.write():
+					key.__cast_in__('staged')
+					mapping['new'] = 8
+					raise ValueError('rollback key')
+			except ValueError as error:
+				aborted = str(error) == 'rollback key'
+
+			assert aborted
+			assert key.__value__ == 'old'
+			assert mapping['old'] == 7 and 'new' not in mapping
+		finally:
+			cls._restore_runtime(state)
+
 
 if __name__ == '__main__':
 	TestMemory.run()

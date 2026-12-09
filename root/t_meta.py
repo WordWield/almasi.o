@@ -445,12 +445,31 @@ class TMeta(type(o.TReloadableModule)):
 		default = field.get('default', UNDEFINED)
 
 		if cls.__proto__ != ROOT_PROTO:
-			type_id  = field['type']
-			type_cls = o.services.Entity.get(type_id)
+			type_cls = o.services.Entity.get(field['type']) if 'type' in field else getattr(cls._, name).type
 			cls.__annotations__[name] = getattr(type_cls, '__annotation__', type_cls)
 
 		if default is not UNDEFINED:
 			type.__setattr__(cls, '_' + name, default)
+
+	# Restore the persisted class view without replacing its Python identity.
+	# ----------------------------------------------------------------------
+	def __invalidate__(cls):
+		zone = cls.__zone__
+		zone.cache.clear()
+
+		with o.services.Memory.read() as memory:
+			if memory.has(cls.__proto__):
+				fields = type(cls).__read__(cls)
+
+				for name in set(cls.__annotations__) | fields.keys():
+					default_name = '_' + name
+
+					if default_name in cls.__dict__:
+						type.__delattr__(cls, default_name)
+
+				cls.__version__    = zone.get('__version__', 0)
+				cls.__shape_hash__ = zone.get('__shape_hash__', None)
+				type(cls).__publish__(cls, fields)
 
 	# Resolve field owner through MRO
 	# ----------------------------------------------------------------------
