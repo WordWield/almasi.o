@@ -648,3 +648,167 @@ assert o.V.rooted is rooted
 assert rooted['rooted'] == 61
 assert live['live'] == 62
 ''')
+
+	# Measure reclaimable records while preserving every live process cache.
+	# The independent worker pauses voluntarily; no automatic barrier is implied.
+	# ----------------------------------------------------------------------
+	def test_strong_cache_reclamation(self):
+		self._run('''
+import json
+import os
+import subprocess
+import sys
+import time
+
+from types import SimpleNamespace
+
+from almasi import o
+from collector import Collector
+
+
+def get_roots():
+	return {
+		key for key, entity in o.services.Cache.entities.items()
+		if type(key) is int and not isinstance(entity, type)
+	}
+
+
+def create_detached():
+	before = get_roots()
+
+	for index in range(32):
+		o.Dict({'value': index})
+
+	first  = o.List([])
+	second = o.List([first])
+
+	first.append(second)
+
+	return get_roots() - before
+
+
+def get_records(identifiers):
+	with o.services.Memory.read() as memory:
+		result = {
+			identifier: memory.get(f'ids/{identifier}')
+			for identifier in identifiers
+		}
+
+	return result
+
+
+directory = sys.argv[1]
+manifest  = os.path.join(directory, 'worker.json')
+
+type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+o.start(path=os.path.join(directory, 'ontology'))
+
+if len(sys.argv) == 3:
+	o.V.worker_kept = o.List([71])
+	kept = o.V.worker_kept.id
+	lost = create_detached()
+	held = o.List([])
+	cross = held.id
+
+	lost.add(cross)
+
+	snapshot = o.services.Cache.entities.copy()
+
+	with open(manifest + '.tmp', 'w', encoding='utf-8') as stream:
+		json.dump({
+			'roots': list(get_roots()),
+			'lost': list(lost),
+			'kept': kept,
+			'cross': cross,
+		}, stream)
+
+	os.replace(manifest + '.tmp', manifest)
+
+	assert sys.stdin.readline().strip() == 'verify'
+	assert all(o.services.Cache.entities[key] is entity for key, entity in snapshot.items())
+	assert o.services.Entity.get(cross) is held
+	assert list(o.V.worker_kept) == [71]
+
+	with o.services.Memory.read() as memory:
+		assert all(memory.has(f'ids/{identifier}') for identifier in lost)
+else:
+	o.V.local_kept = o.List([61])
+	local = create_detached()
+	cache = o.services.Cache.entities
+
+	assert len(local) >= 32
+
+	worker = subprocess.Popen(
+		[sys.executable, '-c', sys.orig_argv[2], directory, 'worker'],
+		stdin  = subprocess.PIPE,
+		stdout = subprocess.PIPE,
+		stderr = subprocess.PIPE,
+		text   = True,
+	)
+
+	try:
+		deadline = time.monotonic() + 15
+
+		while not os.path.isfile(manifest) and worker.poll() is None and time.monotonic() < deadline:
+			time.sleep(0.01)
+
+		assert os.path.isfile(manifest)
+
+		with open(manifest, encoding='utf-8') as stream:
+			report = json.load(stream)
+
+		remote = set(report['lost'])
+		cross  = o.services.Entity.get(report['cross'])
+		kept   = report['kept']
+
+		assert len(remote) > len(local)
+		assert local.isdisjoint(remote)
+
+		snapshot = cache.copy()
+		local_roots = get_roots()
+
+		# Both application threads are at explicit cooperative checkpoints.
+		# No eviction, refcount inspection, or Python GC call is involved.
+		# --------------------------------------------------------------
+		removed = Collector.collect(local_roots | set(report['roots']))
+
+		assert local.isdisjoint(removed)
+		assert remote.isdisjoint(removed)
+		assert kept not in removed
+		assert all(cache[key] is entity for key, entity in snapshot.items())
+
+		stdout, stderr = worker.communicate('verify\\n', timeout=15)
+
+		assert worker.returncode == 0, stdout + stderr
+
+		# The worker has exited, but this runtime and all its aliases survive.
+		# --------------------------------------------------------------
+		records = get_records(local | remote | {kept})
+		removed = Collector.collect(get_roots())
+		expected = remote - {cross.id}
+
+		assert expected <= removed
+		assert local.isdisjoint(removed)
+		assert cross.id not in removed and kept not in removed
+
+		with o.services.Memory.read() as memory:
+			for identifier, proto in records.items():
+				if identifier in expected:
+					assert not memory.has(f'ids/{identifier}')
+					assert not memory.has(proto)
+					assert not list(memory.keys(proto + '.'))
+				else:
+					assert memory.has(f'ids/{identifier}')
+					assert memory.has(proto)
+
+		assert o.services.Cache.entities is cache
+		assert all(cache[key] is entity for key, entity in snapshot.items())
+		assert o.services.Entity.get(cross.id) is cross
+		assert list(o.V.local_kept) == [61]
+
+		print(f'Strong Cache: local={len(local)}, local reclaimed=0, remote={len(remote)}, remote reclaimed={len(expected)}')
+	finally:
+		if worker.poll() is None:
+			worker.kill()
+			worker.communicate(timeout=15)
+''')
