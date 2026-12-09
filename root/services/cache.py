@@ -53,11 +53,54 @@ class Cache(o.Singleton):
 		else:
 			entities = (self.entities.get(id) for id in ids)
 
+		# Dictionary indexes depend on other entities' restored values.
+		# ----------------------------------------------------------------------
+		dicts = []
+
 		for entity in entities:
 			if isinstance(entity, type):
-				entity.__zone__.cache.clear()
+				type(entity).__invalidate__(entity)
+			elif isinstance(entity, o.Dict):
+				dicts.append(entity)
 			elif entity is not None:
 				entity.__invalidate__()
+
+		for entity in dicts:
+			entity.__invalidate__()
+
+	# Restore canonical identities and reload affected committed values.
+	# ----------------------------------------------------------------------
+	def restore(
+		self,
+		ids,      # Affected owners, or None for the entire cache.
+		removed,  # Original canonical objects removed during the write.
+	):
+		memory  = o.services.Memory
+		removed = {} if removed is None else removed
+		ids     = {id for id in self.entities if type(id) is int} if ids is None else set(ids)
+		ids.update(removed)
+
+		restore = []
+
+		with memory.read():
+			for id in ids:
+				current = self.entities.get(id)
+				entity  = removed.get(id, current)
+
+				if entity is not None and not memory.has(entity.__proto__):
+					entity = None
+
+				if current is not entity:
+					if current is not None:
+						self.unregister(current)
+
+					if entity is not None:
+						restore.append(entity)
+
+		for entity in restore:
+			self.register(entity)
+
+		self.invalidate(ids)
 
 	# Invalidate all cached objects without replacing their identities.
 	# ----------------------------------------------------------------------
@@ -68,6 +111,8 @@ class Cache(o.Singleton):
 	# ----------------------------------------------------------------------
 	def unregister(self, entity):
 		if entity.id in self.entities:
+			o.services.Memory.track_removal(self.entities[entity.id])
+
 			if isinstance(entity, type):
 				if '__annotation__' in entity.__dict__:
 					annotation = entity.__annotation__.annotation

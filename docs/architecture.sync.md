@@ -18,7 +18,14 @@ tracking. Nested writes share the outer transaction within one thread.
 Each thread owns its read and write batches; other threads see committed LMDB
 snapshots rather than staged writes. Transaction scopes must remain synchronous
 and in their owning thread; do not suspend a scope across an await. Rollback discards
-notifications and clears tracked Zone caches. A post-commit submission failure
+notifications, clears tracked Zone caches, restores affected canonical identities,
+and invalidates affected live object values against committed LMDB. Existing
+changed-owner IDs identify aborted births; only removed canonical objects are
+retained separately until the open write batch finishes. The same cache invalidation
+restores committed class field views and instance values after rollback or remote
+changes, with dictionary key indexes refreshed after their dependencies. Inherited
+field defaults reuse the inherited type during class publication.
+A post-commit submission failure
 raises RuntimeError('LMDB committed; ObjectChangeQueue submission failed');
 the database has already committed.
 

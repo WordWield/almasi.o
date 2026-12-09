@@ -25,24 +25,25 @@ class MemoryBatch:
 	# Create batch with lazily tracked rollback caches.
 	# ----------------------------------------------------------------------
 	def __init__(self, memory, write=True):
-		self.memory = memory
-		self.write  = write
-		self.ctx    = None
-		self.tx     = None
-		self.depth  = 0
-		self.ids    = None
-		self.failed = False
-		self.zones  = None
+		self.memory  = memory
+		self.write   = write
+		self.ctx     = None
+		self.tx      = None
+		self.depth   = 0
+		self.ids     = None
+		self.failed  = False
+		self.zones   = None
+		self.removed = None
 
 	# Join an existing transaction or open a new outer transaction.
 	# ----------------------------------------------------------------------
 	def __enter__(self):
 		if self.tx is None:
-			self.ctx     = self.memory.env.begin(write=self.write)
-			self.tx      = self.ctx.__enter__()
-			self.ids     = [] if self.write else None
-			self.failed  = False
-			self.zones   = None
+			self.ctx    = self.memory.env.begin(write=self.write)
+			self.tx     = self.ctx.__enter__()
+			self.ids    = [] if self.write else None
+			self.failed = False
+			self.zones  = None
 
 		self.depth += 1
 		return self
@@ -69,9 +70,8 @@ class MemoryBatch:
 					self.ctx.__exit__(exc_type, exc, tb)
 					committed = exc_type is None
 			finally:
-				if not committed and self.zones is not None:
-					for zone in self.zones:
-						zone.cache.clear()
+				zones   = self.zones
+				removed = self.removed
 
 				transactions = memory._transactions.__dict__
 
@@ -80,11 +80,23 @@ class MemoryBatch:
 				else:
 					transactions['read'] = None
 
-				self.ids    = None
-				self.failed = False
-				self.zones  = None
-				self.tx     = None
-				self.ctx    = None
+				self.ids     = None
+				self.failed  = False
+				self.zones   = None
+				self.removed = None
+				self.tx      = None
+				self.ctx     = None
+
+				if not committed and self.write:
+					if zones is not None:
+						for zone in zones:
+							zone.cache.clear()
+
+						if ids is not None:
+							ids.extend(zone.owner_id for zone in zones if zone.owner_id is not None)
+
+					if ids is None or ids or removed:
+						o.services.Cache.restore(ids, removed)
 
 
 			if committed and self.write and (ids is None or ids):
@@ -412,6 +424,20 @@ class Memory(o.Singleton):
 			transactions['write'] = batch
 
 		return batch
+
+	# Retain the first removed canonical object until an open write finishes.
+	# ----------------------------------------------------------------------
+	def track_removal(
+		self,
+		entity,  # Canonical object that is about to leave the cache.
+	):
+		batch = self._transactions.__dict__.get('write')
+
+		if batch is not None and batch.tx is not None:
+			if batch.removed is None:
+				batch.removed = {}
+
+			batch.removed.setdefault(entity.id, entity)
 
 	# Get memory zone
 	# ----------------------------------------------------------------------
