@@ -666,6 +666,7 @@ import time
 
 from contextlib import nullcontext
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from almasi import o
 from birth_batch import BirthBatch
@@ -688,7 +689,7 @@ def has_cursor(memory, key):
 	return result
 
 samples = {'cursor': [], 'get': []}
-births  = {'uncounted': [], 'counted': []}
+births  = {'uncounted': [], 'delegated': [], 'counted': []}
 
 with BirthBatch(), CacheCounts() as counts:
 	with o.services.Memory.write() as memory:
@@ -718,15 +719,37 @@ with BirthBatch(), CacheCounts() as counts:
 	assert all(counts.get_count(node.id) == 1 for node in nodes)
 	del nodes
 
+# Reproduce the previous delegated registration for an equal-boundary comparison.
+# ----------------------------------------------------------------------
+original_register = o.services.Cache.register
+
+def register_delegated(entity):
+	if isinstance(entity, type) or entity.id in o.services.Cache.entities:
+		original_register(entity)
+	else:
+		with o.services.Memory.write() as memory:
+			if entity.id not in o.services.Cache.entities:
+				if memory.has(entity.__proto__):
+					key = f'cache/counts/{entity.id}'
+					memory.set(key, memory.get(key, 0) + 1, ())
+					original_register(entity)
+				else:
+					raise LookupError(f'Instance missing during registration: {entity.id}')
+
 # Measure native first registrations under identical outer write boundaries.
 # ----------------------------------------------------------------------
 with BirthBatch():
 	for round_index in range(ROUNDS):
 		modes = tuple(births)
-		order = modes if round_index % 2 == 0 else tuple(reversed(modes))
+		order = modes[round_index % len(modes):] + modes[:round_index % len(modes)]
 
 		for mode in order:
-			scope = CacheCounts() if mode == 'counted' else nullcontext()
+			if mode == 'counted':
+				scope = CacheCounts()
+			elif mode == 'delegated':
+				scope = patch.object(type(o.services.Cache), 'register', register_delegated)
+			else:
+				scope = nullcontext()
 
 			with scope:
 				before  = o.services.Memory.env.info()['last_txnid']
@@ -738,10 +761,20 @@ with BirthBatch():
 				births[mode].append((time.perf_counter_ns() - started) / SIZE / 1000)
 				assert o.services.Memory.env.info()['last_txnid'] == before + 1
 
-				if mode == 'counted':
-					assert all(scope.get_count(node.id) == 1 for node in nodes)
-				else:
-					assert all(o.services.Memory.get(f'cache/counts/{node.id}', None) is None for node in nodes)
+				expected = None if mode == 'uncounted' else 1
+
+				assert all(o.services.Memory.get(f'cache/counts/{node.id}', None) == expected for node in nodes)
+				assert all(o.services.Cache.entities[node.id] is o.services.Cache.entities[node.__proto__] is node for node in nodes)
+
+				before = o.services.Memory.env.info()['last_txnid']
+
+				for node in nodes:
+					o.services.Cache.register(node)
+
+				assert o.services.Memory.env.info()['last_txnid'] == before
+				assert all(o.services.Memory.get(f'cache/counts/{node.id}', None) == expected for node in nodes)
+
+				del node
 
 				del nodes
 
@@ -766,9 +799,11 @@ with BirthBatch():
 cursor = statistics.median(samples['cursor'])
 direct = statistics.median(samples['get'])
 before = statistics.median(births['uncounted'])
+delegated = statistics.median(births['delegated'])
 after  = statistics.median(births['counted'])
 
 print(f'Existence validation: cursor {cursor:.3f} -> get {direct:.3f} us/check; {(direct / cursor - 1) * 100:+.1f}%')
 print(f'First registration within one writer: {before:.3f} -> {after:.3f} us/birth; {(after / before - 1) * 100:+.1f}%')
+print(f'Fused registration: {delegated:.3f} -> {after:.3f} us/birth; {(after / delegated - 1) * 100:+.1f}%')
 o.services.Memory.env.close()
 ''')

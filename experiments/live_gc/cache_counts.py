@@ -18,10 +18,11 @@ from native_eviction import evict
 
 class CacheCounts:
 
-	_PREFIX  = 'cache/counts/'  # Independent runtime metadata in the same LMDB.
-	_cache   = None             # Existing O registry owner.
-	_register = None            # Original registration operation.
-	_patch   = None             # Scoped experimental replacement.
+	_PREFIX = 'cache/counts/'  # Independent runtime metadata in the same LMDB.
+
+	_cache    = None  # Existing O registry owner.
+	_register = None  # Original registration operation for classes.
+	_patch    = None  # Scoped experimental replacement.
 
 	# ======================================================================
 	# FRAMEWORK METHODS
@@ -48,18 +49,29 @@ class CacheCounts:
 
 	# Account for one newly materialized instance, never its two aliases.
 	# ----------------------------------------------------------------------
-	def register(self, entity):
-		if isinstance(entity, type) or entity.id in self._cache.entities:
+	def register(
+		self,
+		entity  # Class or instance entering the canonical registry.
+	):
+		if isinstance(entity, type):
 			self._register(entity)
 		else:
-			with o.services.Memory.write() as memory:
-				if entity.id not in self._cache.entities:
-					if memory.has(entity.__proto__):
-						key = f'{self._PREFIX}{entity.id}'
-						memory.set(key, memory.get(key, 0) + 1, ())
-						self._register(entity)
-					else:
-						raise LookupError(f'Instance missing during registration: {entity.id}')
+			entities   = self._cache.entities
+			identifier = entity.id
+
+			if identifier not in entities:
+				with o.services.Memory.write() as memory:
+					if identifier not in entities:
+						proto = entity.__proto__
+
+						if memory.has(proto):
+							key = f'{self._PREFIX}{identifier}'
+							memory.set(key, memory.get(key, 0) + 1, ())
+
+							entities[identifier] = entity
+							entities[proto]      = entity
+						else:
+							raise LookupError(f'Instance missing during registration: {identifier}')
 
 	# Read the shared count from storage, never from a cached Zone.
 	# ----------------------------------------------------------------------
