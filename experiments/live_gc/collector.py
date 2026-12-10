@@ -15,6 +15,8 @@ import gc
 import sys
 import weakref
 
+from types import GeneratorType
+
 from almasi import o
 
 
@@ -142,6 +144,58 @@ class Collector:
 									roots.add(value)
 								elif type(value) is str and value in versions:
 									roots.update(versions[value])
+
+		return roots
+
+	# Recover holding snapshots from O's own suspended generators at a checkpoint.
+	# Return None if native inspection cannot establish the required roots.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def get_snapshot_roots() -> set[int] | None:
+		roots = None
+
+		if gc.get_freeze_count() == 0:
+			collections = {
+				o.List.__iter__.__code__ : type(iter([])),
+				o.Dict.keys.__code__    : type(iter({})),
+				o.Dict.items.__code__   : type(iter({}.items())),
+			}
+			instances = o.TMeta.__instances__.__code__
+			roots     = set()
+
+			for generator in gc.get_objects():
+				if type(generator) is GeneratorType:
+					code = generator.gi_code
+
+					if code in collections or code is instances:
+						if generator.gi_running:
+							roots = None
+							break
+						elif generator.gi_suspended:
+							if code is instances:
+								state = generator.gi_frame.f_locals
+								cls   = state['cls']
+
+								roots.update(o.services.Id.hash(f'{cls.__proto__}.{name}') for name in state['names'])
+							else:
+								refs      = gc.get_referents(generator)
+								iterators = [ref for ref in refs if type(ref) is collections[code]]
+
+								if len(iterators) == 1:
+									snapshots = [ref for ref in gc.get_referents(iterators[0]) if type(ref) in (list, dict)]
+
+									if len(snapshots) == 1:
+										snapshot = snapshots[0]
+										roots.update(snapshot)
+
+										if type(snapshot) is dict:
+											roots.update(snapshot.values())
+									else:
+										roots = None
+										break
+								else:
+									roots = None
+									break
 
 		return roots
 

@@ -483,8 +483,20 @@ del a, b
 del items[1]
 del table['second']
 
-roots = Collector.compact_conservatively()
-pins  = Collector.get_iterator_roots()
+unrelated    = o.List([])
+unrelated_id = unrelated.id
+incidental   = iter([unrelated_id])
+
+del unrelated
+
+roots    = Collector.compact_conservatively()
+baseline = Collector.get_iterator_roots()
+pins     = Collector.get_snapshot_roots()
+
+assert baseline is not None
+assert unrelated_id in baseline
+assert unrelated_id not in pins
+assert unrelated_id not in roots
 
 assert pins is not None
 assert {list_id, other_id} | dict_ids <= pins
@@ -495,6 +507,8 @@ assert dict_ids.isdisjoint(roots)
 removed = Collector.collect(roots | pins)
 
 assert ({list_id, other_id} | dict_ids).isdisjoint(removed)
+assert unrelated_id in removed
+assert next(incidental) == unrelated_id
 assert next(iterator)['second'] == 2
 assert next(keys) == 'second'
 assert next(pairs) == ('second', 22)
@@ -508,7 +522,7 @@ instances.close()
 o.services.Cache.invalidate_all()
 
 roots = Collector.compact_conservatively()
-pins  = Collector.get_iterator_roots()
+pins  = Collector.get_snapshot_roots()
 
 assert pins is not None
 assert ({list_id, other_id} | dict_ids).isdisjoint(pins)
@@ -546,11 +560,13 @@ gc.freeze()
 try:
 	assert gc.get_freeze_count() > 0
 	assert Collector.get_iterator_roots() is None
+	assert Collector.get_snapshot_roots() is None
 	assert next(iterator) == 2
 finally:
 	gc.unfreeze()
 
 assert Collector.get_iterator_roots() is not None
+assert Collector.get_snapshot_roots() is not None
 ''')
 
 	# Independently inspect committed LMDB keys while the original O is alive.
