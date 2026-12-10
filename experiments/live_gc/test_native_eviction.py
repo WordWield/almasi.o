@@ -557,3 +557,97 @@ with BirthBatch(), CacheCounts() as counts:
 		batch      = statistics.median(samples['batch'][operation])
 		print(f'Cache batch {operation}: {SIZE} -> 1 commits, {individual:.3f} -> {batch:.3f} us/entity; {(batch / individual - 1) * 100:+.1f}%')
 ''')
+
+
+	# Preserve lazy dictionary values while grouping its necessary cold key loads.
+	# ----------------------------------------------------------------------
+	def test_dictionary_materialization_batch(self):
+		self._run('''
+import os
+import statistics
+import sys
+import time
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from almasi import o
+from cache_counts import CacheCounts
+
+SIZE   = 64
+ROUNDS = 5
+
+directory = sys.argv[1]
+type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+o.start(path=os.path.join(directory, 'ontology'))
+o.Timer.enabled = False
+
+original = o.Dict.__read__.__func__
+samples  = {'individual': [], 'batch': []}
+
+# Model a single natural cold-read boundary without touching runtime source.
+# ----------------------------------------------------------------------
+def read_grouped(cls, version):
+	with o.services.Memory.write():
+		result = original(cls, version)
+
+	return result
+
+with CacheCounts() as counts:
+	for round_index in range(ROUNDS):
+		modes = tuple(samples)
+		order = modes if round_index % 2 == 0 else tuple(reversed(modes))
+
+		for mode in order:
+			with o.services.Memory.write():
+				node = o.Dict({f'key_{index}': index for index in range(SIZE)})
+
+			identifier = node.id
+			encoded    = o.services.Memory.get(f'{node.__proto__}.__items__')
+			keys       = [int.from_bytes(encoded[index:index + 8], 'little') for index in range(0, len(encoded), 16)]
+			values     = [int.from_bytes(encoded[index + 8:index + 16], 'little') for index in range(0, len(encoded), 16)]
+			identities = [identifier, *keys, *values]
+
+			del node
+
+			assert len(set(identities)) == 2 * SIZE + 1
+			assert counts.release(*identities) == identities
+
+			before = o.services.Memory.env.info()['last_txnid']
+
+			if mode == 'batch':
+				with patch.object(o.Dict, '__read__', classmethod(read_grouped)):
+					started = time.perf_counter_ns()
+					node    = o.services.Entity.get(identifier)
+					elapsed = time.perf_counter_ns() - started
+			else:
+				started = time.perf_counter_ns()
+				node    = o.services.Entity.get(identifier)
+				elapsed = time.perf_counter_ns() - started
+
+			expected = 1 if mode == 'batch' else SIZE + 1
+
+			assert o.services.Memory.env.info()['last_txnid'] == before + expected
+			assert counts.get_count(identifier) == 1
+			assert all(counts.get_count(key) == 1 for key in keys)
+			assert all(counts.get_count(value) == 0 for value in values)
+			assert all(value not in o.services.Cache.entities for value in values)
+			assert o.services.Entity.get(identifier) is node
+			assert len(node) == SIZE
+			assert list(node.keys()) == [f'key_{index}' for index in range(SIZE)]
+			assert o.services.Memory.env.info()['last_txnid'] == before + expected
+
+			samples[mode].append(elapsed / 1000)
+
+			# First value acquisition stays lazy and is counted only once.
+			# --------------------------------------------------------------
+			assert node['key_0'] == 0
+			assert counts.get_count(values[0]) == 1
+			assert o.services.Memory.env.info()['last_txnid'] == before + expected + 1
+			assert node['key_0'] == 0
+			assert o.services.Memory.env.info()['last_txnid'] == before + expected + 1
+
+	individual = statistics.median(samples['individual'])
+	batch      = statistics.median(samples['batch'])
+	print(f'Cold Dict boundary: {SIZE + 1} -> 1 commits, {individual:.3f} -> {batch:.3f} us/dict; {(batch / individual - 1) * 100:+.1f}%')
+''')

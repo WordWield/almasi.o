@@ -339,3 +339,33 @@ Cold acquisition of a group of known identities can share a single caller-owned 
 Frozen acceptance for batched operations: in a real O process, construct 128 actual List instances with a single outer write, evict to known zero, compare 128 cold acquisitions with and without an explicit outer write, and verify actual LMDB last_txnid deltas 128 versus 1. Verify canonical IDs, all counts exactly one after acquisition, and unsuccessful release of held wrappers produces no commit. Compare release of the same number of unheld wrappers individually versus a single batch; verify deltas 128 versus 1 and zero counts. Repeating release must not create a commit. Five alternating rounds report median microseconds per identity on both native CI interpreters; no timing threshold is substituted for correctness.
 
 Remaining conservation boundary: a first materialization of a previously committed record may survive rollback of the surrounding application transaction. New births and new runtime membership do not always have the same rollback semantics. Combining their physical writes does not erase that essential distinction. Python-lmdb parent/child writer transactions could in principle preserve the writer through child rollback and commit only still-live ownership counts in the parent, but require redesign of ordinary Memory.write (native child setup for all relevant writers, recovery/commit-failure handling) and are not established as simpler or faster. Do not add them unless the narrower acquisition boundary and conservative GC restriction prove insufficient. In particular, an asynchronous count increment via ChangeQueue is not safe: deletion can observe zero before delivery. The already-existing maintenance pass can batch decrements directly. No new global barrier or production live sweep is authorized.
+
+## Verified batching and naturally cascading acquisition
+
+Commit 7b55448: native run 48644514593 passed 622 native methods, 19 GC experiments and 3 Monitor tests on each Python version. Each of five alternating rounds asserted actual LMDB last_txnid differences: 128 independent cold acquisitions or successful releases advance by 128; the corresponding combined operation advances by one. Held and already evicted candidates do not advance it.
+
+| Operation | Python | Individual us/entity | Batch us/entity | Delta |
+|---|---|---:|---:|---:|
+| Cold | 3.11 | 41.457 | 24.413 | -41.1% |
+| Cold | 3.13 | 45.879 | 29.980 | -34.7% |
+| Release | 3.11 | 10.069 | 2.155 | -78.6% |
+| Release | 3.13 | 10.369 | 2.213 | -78.7% |
+
+Performance run 48644514376: the uncounted candidate relative to master measured List write -40.6%, Dict write -46.0%, attribute write -50.4%, create -20.3%, define -6.2%, List read -4.2%, Dict read +0.8%, attribute read -1.5%. The separate four-mode experiment on the same candidate with counts measured:
+
+| Operation | Uncounted | Counted | Grouped | Grouped counted |
+|---|---:|---:|---:|---:|
+| List read | 0.624 | 0.625 | 0.649 | 0.626 |
+| List write | 44.819 | 51.816 | 45.726 | 49.367 |
+| Dict read | 1.127 | 1.112 | 1.131 | 1.128 |
+| Dict write | 50.106 | 53.857 | 50.459 | 58.594 |
+| Attr read | 0.047 | 0.048 | 0.049 | 0.048 |
+| Attr write | 104.374 | 115.281 | 104.840 | 122.599 |
+| Create | 147.424 | 184.504 | 129.583 | 186.109 |
+| Define | 165.863 | 174.153 | 166.649 | 198.656 |
+
+The grouped-counted creation net regression +26.2% contradicts the preceding +1.1% point estimate. Grouped-only birth was faster in this run, but the accounting cost remains material and variable. Native tests and performance jobs overlap on the self-hosted machine. Neither timing variation nor reduced commits alone proves the location or magnitude of the remaining overhead. In particular the existing field and collection writes already reuse their enclosing Memory.write, so additional write commits are not the explanation for all remaining costs. Before production acceptance measure actual registration cost and avoid adding a new scheduling mechanism based solely on these noisy aggregates.
+
+A natural batch already exists within one cold Dict materialization: Dict.__load_items__ resolves all keys while values stay lazy. Use an experimental patch of Dict.__read__ to enclose exactly that existing materialization in Memory.write, not an extra outer transaction on every Entity.get or cache hit. Keep the public API, native dictionary shape and lazy values unchanged. Frozen acceptance: 64 distinct keys and 64 distinct values with the dictionary evicted, actual separate acquisition commits 65 versus one for the natural boundary, all key counts one, all value counts zero, no value wrapper in Cache, identical key iteration and dictionary identity, zero extra commits for the cached dictionary or key iteration, first lazy value lookup exactly one commit and the repeated lookup none. Five alternating isolated measurements report us/dictionary. This is test-only and is not a general concurrent acquisition/rollback proof.
+
+Necessary distinction: Cache membership and data modification are different obligations. Birth and its initial membership can share an atomic commit; old-record materialization may survive rollback of an application write. Batching the latter without preserving its lifetime is unsound. Existing Memory.write cannot commit some rows from a rolled-back LMDB writer. The remaining options must either preserve acquisition through rollback under the same writer (e.g. native parent/child transactions, with measured cost) or conservatively exclude collection during the exceptional repair interval. No added lock, queue, public operation or runtime transaction mechanism is introduced here. The unresolved snapshots, explicit drop and disconnected persistence contracts still veto automatic live deletion.
