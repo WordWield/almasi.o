@@ -24,7 +24,7 @@ concurrency:
 jobs:
   compare:
     if: github.event_name == 'workflow_dispatch' || (github.head_ref != 'strict-native-results' && github.head_ref != 'symmetric-strict-controller')
-    name: ${{ github.event_name == 'pull_request' && format('almasi.o:#{0}:Standard master comparison', github.event.pull_request.number) || 'almasi.o:Standard master comparison' }}
+    name: ${{ github.event_name == 'pull_request' && format('almasi.o:#{0}:Standard master comparison', github.event.pull_request.number) || format('almasi.o:{0}:Standard master comparison', github.ref_name) }}
     runs-on: self-hosted
     steps:
       - name: Checkout PR
