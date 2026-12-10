@@ -66,20 +66,27 @@ class CacheCounts:
 	def get_count(self, identifier):
 		return o.services.Memory.get(f'{self._PREFIX}{identifier}', None)
 
-	# Release one cache membership only after atomic native eviction succeeds.
+	# Release cache-exclusive memberships before committing their count changes.
 	# ----------------------------------------------------------------------
-	def release(self, identifier):
-		released = False
-		entity   = self._cache.entities.get(identifier)
+	def release(
+		self,
+		*identifiers  # Candidate identities in this maintenance batch.
+	):
+		released = []
 
-		if entity is not None and not isinstance(entity, type):
-			proto = entity.__proto__
-			del entity
+		for identifier in identifiers:
+			entity = self._cache.entities.get(identifier)
 
-			released = evict(self._cache.entities, identifier, proto)
+			if entity is not None and not isinstance(entity, type):
+				proto = entity.__proto__
+				del entity
 
-			if released:
-				with o.services.Memory.write() as memory:
+				if evict(self._cache.entities, identifier, proto):
+					released.append(identifier)
+
+		if released:
+			with o.services.Memory.write() as memory:
+				for identifier in released:
 					key   = f'{self._PREFIX}{identifier}'
 					count = memory.get(key, None)
 

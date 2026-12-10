@@ -473,3 +473,87 @@ with BirthBatch(), CacheCounts() as counts:
 
 	print('Grouped birth: one commit; rollback acquisition and iterator obligations witnessed')
 ''')
+
+
+	# Verify actual commit savings and measure both cold acquisition and release.
+	# ----------------------------------------------------------------------
+	def test_batched_cache_counts(self):
+		self._run('''
+import os
+import statistics
+import sys
+import time
+
+from types import SimpleNamespace
+
+from almasi import o
+from birth_batch import BirthBatch
+from cache_counts import CacheCounts
+
+SIZE   = 128
+ROUNDS = 5
+
+directory = sys.argv[1]
+type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+o.start(path=os.path.join(directory, 'ontology'))
+o.Timer.enabled = False
+
+samples = {mode: {'cold': [], 'release': []} for mode in ('individual', 'batch')}
+
+with BirthBatch(), CacheCounts() as counts:
+	for round_index in range(ROUNDS):
+		modes = tuple(samples)
+		order = modes if round_index % 2 == 0 else tuple(reversed(modes))
+
+		for mode in order:
+			with o.services.Memory.write():
+				identifiers = [o.List([]).id for _ in range(SIZE)]
+
+			assert all(counts.get_count(identifier) == 1 for identifier in identifiers)
+			assert counts.release(*identifiers) == identifiers
+			assert all(counts.get_count(identifier) == 0 for identifier in identifiers)
+
+			before  = o.services.Memory.env.info()['last_txnid']
+			started = time.perf_counter_ns()
+
+			if mode == 'batch':
+				with o.services.Memory.write():
+					nodes = [o.services.Entity.get(identifier) for identifier in identifiers]
+			else:
+				nodes = [o.services.Entity.get(identifier) for identifier in identifiers]
+
+			samples[mode]['cold'].append((time.perf_counter_ns() - started) / SIZE / 1000)
+			expected = 1 if mode == 'batch' else SIZE
+
+			assert o.services.Memory.env.info()['last_txnid'] == before + expected
+			assert all(node.id == identifier for node, identifier in zip(nodes, identifiers))
+			assert all(counts.get_count(identifier) == 1 for identifier in identifiers)
+
+			# All live candidates must be rejected without any new commit.
+			# --------------------------------------------------------------
+			before = o.services.Memory.env.info()['last_txnid']
+
+			assert not counts.release(*identifiers)
+			assert o.services.Memory.env.info()['last_txnid'] == before
+
+			del nodes
+			started = time.perf_counter_ns()
+
+			if mode == 'batch':
+				assert counts.release(*identifiers) == identifiers
+			else:
+				for identifier in identifiers:
+					assert counts.release(identifier) == [identifier]
+
+			samples[mode]['release'].append((time.perf_counter_ns() - started) / SIZE / 1000)
+
+			assert o.services.Memory.env.info()['last_txnid'] == before + expected
+			assert all(counts.get_count(identifier) == 0 for identifier in identifiers)
+			assert not counts.release(*identifiers)
+			assert o.services.Memory.env.info()['last_txnid'] == before + expected
+
+	for operation in ('cold', 'release'):
+		individual = statistics.median(samples['individual'][operation])
+		batch      = statistics.median(samples['batch'][operation])
+		print(f'Cache batch {operation}: {SIZE} -> 1 commits, {individual:.3f} -> {batch:.3f} us/entity; {(batch / individual - 1) * 100:+.1f}%')
+''')
