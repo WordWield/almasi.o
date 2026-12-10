@@ -22,6 +22,40 @@ import unittest
 class TestNativeEviction(unittest.TestCase):
 
 	# ======================================================================
+	# PRIVATE METHODS
+	# ======================================================================
+
+	# Compile the experimental primitive once for each isolated scenario.
+	# ----------------------------------------------------------------------
+	def _run(self, source):
+		with tempfile.TemporaryDirectory(prefix='o_native_eviction_') as directory:
+			compiler = shlex.split(sysconfig.get_config_var('LDSHARED'))
+			include  = sysconfig.get_path('include')
+			suffix   = sysconfig.get_config_var('EXT_SUFFIX')
+			module   = os.path.join(directory, 'native_eviction' + suffix)
+			code     = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'native_eviction.c')
+
+			build = subprocess.run(
+				compiler + ['-I' + include, code, '-o', module],
+				capture_output = True,
+				text           = True,
+				timeout        = 60,
+			)
+
+			self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+
+			result = subprocess.run(
+				[sys.executable, '-c', source, directory],
+				cwd            = directory,
+				capture_output = True,
+				text           = True,
+				timeout        = 90,
+			)
+
+			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+			print(result.stdout)
+
+	# ======================================================================
 	# PUBLIC METHODS
 	# ======================================================================
 
@@ -252,29 +286,198 @@ finally:
 	worker.stop()
 '''
 
-		with tempfile.TemporaryDirectory(prefix='o_native_eviction_') as directory:
-			compiler = shlex.split(sysconfig.get_config_var('LDSHARED'))
-			include  = sysconfig.get_path('include')
-			suffix   = sysconfig.get_config_var('EXT_SUFFIX')
-			module   = os.path.join(directory, 'native_eviction' + suffix)
-			code     = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'native_eviction.c')
+		self._run(source)
 
-			build = subprocess.run(
-				compiler + ['-I' + include, code, '-o', module],
-				capture_output = True,
-				text           = True,
-				timeout        = 60,
-			)
+	# Disprove GIL-only admission with an actual committed but unpublished birth.
+	# Compare coordinator death before and after LMDB commits.
+	# ----------------------------------------------------------------------
+	def test_gil_rendezvous_birth(self):
+		self._run('''
+import fcntl
+import json
+import os
+import sys
+import time
 
-			self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+from types         import SimpleNamespace
+from unittest.mock import patch
 
-			result = subprocess.run(
-				[sys.executable, '-c', source, directory],
-				cwd            = directory,
-				capture_output = True,
-				text           = True,
-				timeout        = 90,
-			)
+from almasi import a, o
+from native_eviction import park
 
-			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-			print(result.stdout)
+TIMEOUT = 12
+
+
+# Exchange only test checkpoints, never infer admission from these files.
+# ----------------------------------------------------------------------
+def wait_for_file(path):
+	deadline = time.monotonic() + TIMEOUT
+
+	while time.monotonic() < deadline and not (os.path.isfile(path) and os.path.getsize(path)):
+		time.sleep(0.01)
+
+	assert os.path.isfile(path) and os.path.getsize(path)
+
+
+# Capture the exact native O constructor after record commit and before read.
+# ----------------------------------------------------------------------
+def trace_birth(frame, event, arg):
+	if event == 'line' and frame.f_code is o.T.__new__.__code__:
+		state = frame.f_locals
+
+		if 'version' in state and state['self'] is o.Undefined:
+			sys.settrace(None)
+
+			proto      = f"{state['sub_cls'].__proto__}._{state['version']}"
+			identifier = o.services.Id.hash(proto)
+
+			assert o.services.Memory.has(proto)
+			assert identifier not in o.services.Cache.entities
+			assert o.services.Id.get(identifier) == proto
+
+			roots = [
+				key for key, entity in o.services.Cache.entities.items()
+				if type(key) is int and not isinstance(entity, type)
+			]
+
+			with open(manifest + '.tmp', 'w', encoding='utf-8') as stream:
+				json.dump({'id': identifier, 'proto': proto, 'roots': roots}, stream)
+
+			os.replace(manifest + '.tmp', manifest)
+			wait_for_file(locked)
+
+			with open(gate, 'a+b') as admission, open(parked, 'wb') as ready:
+				park(admission.fileno(), ready.fileno())
+
+			# The OS lock has been released by coordinator death in both
+			# histories. It is not a commit acknowledgement or cache repair.
+			# ------------------------------------------------------
+			assert o.services.Id.get(identifier) == proto
+			assert o.services.Memory.has(proto) == (mode == 'abort')
+
+	return trace_birth
+
+
+# Use a native Core execution for the real constructor.
+# ----------------------------------------------------------------------
+def create_birth():
+	sys.settrace(trace_birth)
+
+	try:
+		node = o.List([])
+	finally:
+		sys.settrace(None)
+
+	return node
+
+
+# Run collection with the deliberately incomplete cache-only root snapshot.
+# ----------------------------------------------------------------------
+def collect_birth():
+	with open(manifest, encoding='utf-8') as stream:
+		report = json.load(stream)
+
+	identifier = report['id']
+	proto      = report['proto']
+	roots      = set(report['roots'])
+
+	roots.update(
+		key for key, entity in o.services.Cache.entities.items()
+		if type(key) is int and not isinstance(entity, type)
+	)
+
+	assert identifier not in roots
+
+	with open(gate, 'a+b') as admission:
+		fcntl.flock(admission, fcntl.LOCK_EX)
+
+		with open(locked, 'wb') as ready:
+			ready.write(b'1')
+
+		wait_for_file(parked)
+
+		# No writer is held by the peer. Its Python execution is parked
+		# with the GIL held, but its record has not reached Cache.
+		# ------------------------------------------------------
+		with o.services.Memory.write() as memory:
+			assert memory.has(proto)
+			removed = o.services.Garbage.collect(roots)
+			assert identifier in removed
+
+			if mode == 'abort':
+				os._exit(0)
+
+		assert not o.services.Memory.has(proto)
+		os._exit(0)
+
+
+directory = sys.argv[1]
+
+if len(sys.argv) == 4:
+	mode     = sys.argv[2]
+	role     = sys.argv[3]
+	folder   = os.path.join(directory, mode)
+	store    = os.path.join(folder, 'ontology')
+	manifest = os.path.join(folder, 'birth.json')
+	locked   = os.path.join(folder, 'locked')
+	parked   = os.path.join(folder, 'parked')
+	gate     = os.path.join(store, 'admission.lock')
+
+	type(o).__app__ = SimpleNamespace(__lib_path__=folder)
+	o.start(path=store)
+
+	worker = a.Thread(daemon=True)
+	worker.start()
+
+	try:
+		if role == 'peer':
+			node = worker.run(create_birth).get_result(timeout=25)
+
+			with open(manifest, encoding='utf-8') as stream:
+				report = json.load(stream)
+
+			assert node.id == report['id']
+			assert o.services.Entity.get(node.id) is node
+			assert o.services.Memory.has(node.__proto__) == (mode == 'abort')
+
+			# A fresh committed lookup is independent of the stale Id zone.
+			# ------------------------------------------------------
+			with o.services.Memory.read() as memory:
+				assert memory.has(f'ids/{node.id}') == (mode == 'abort')
+
+			with open(os.path.join(folder, 'verified'), 'wb') as result:
+				result.write(b'1')
+		else:
+			worker.run(collect_birth).get_result(timeout=25)
+	finally:
+		worker.stop()
+else:
+	with patch.object(a.A, '__app__', a.Directory(a, directory, 'gil_rendezvous')):
+		for mode in ('abort', 'commit'):
+			folder = os.path.join(directory, mode)
+			os.mkdir(folder)
+
+			peer = a.Process(mode + '_peer', [sys.executable, '-c', sys.orig_argv[2], directory, mode, 'peer'])
+			gc   = a.Process(mode + '_collector', [sys.executable, '-c', sys.orig_argv[2], directory, mode, 'collector'])
+
+			peer.start()
+
+			try:
+				wait_for_file(os.path.join(folder, 'birth.json'))
+				gc.start()
+
+				try:
+					assert gc.wait(timeout=25) == 0, list(gc.stderr.read())
+					assert peer.wait(timeout=25) == 0, list(peer.stderr.read())
+					assert os.path.isfile(os.path.join(folder, 'verified'))
+				finally:
+					if gc.state.load()['status'] == 'running':
+						gc.stop()
+						gc.wait(timeout=10)
+			finally:
+				if peer.state.load()['status'] == 'running':
+					peer.stop()
+					peer.wait(timeout=10)
+
+			print('GIL birth rendezvous: ' + mode + ' witness verified')
+''')
