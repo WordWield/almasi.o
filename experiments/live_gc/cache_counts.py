@@ -76,14 +76,16 @@ class CacheCounts:
 			proto = entity.__proto__
 			del entity
 
-			with o.services.Memory.write() as memory:
-				key   = f'{self._PREFIX}{identifier}'
-				count = memory.get(key, None)
+			released = evict(self._cache.entities, identifier, proto)
 
-				if count is not None and count > 0:
-					released = evict(self._cache.entities, identifier, proto)
+			if released:
+				with o.services.Memory.write() as memory:
+					key   = f'{self._PREFIX}{identifier}'
+					count = memory.get(key, None)
 
-					if released:
+					if count is not None and count > 0:
 						memory.set(key, count - 1, ())
+					else:
+						raise RuntimeError(f'Released instance had no counted membership: {identifier}')
 
 		return released

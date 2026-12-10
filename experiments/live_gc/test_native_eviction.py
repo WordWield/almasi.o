@@ -44,7 +44,8 @@ class TestNativeEviction(unittest.TestCase):
 			)
 
 			self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
-			shutil.copyfile(os.path.join(os.path.dirname(code), 'cache_counts.py'), os.path.join(directory, 'cache_counts.py'))
+			for name in ('cache_counts.py', 'birth_batch.py'):
+				shutil.copyfile(os.path.join(os.path.dirname(code), name), os.path.join(directory, name))
 
 			result = subprocess.run(
 				[sys.executable, '-c', source, directory],
@@ -382,4 +383,93 @@ with CacheCounts() as counts:
 		assert not counts.release(other_id)
 
 		print('Cache counts: first/last transitions, cached reads, two processes, crash retention')
+''')
+
+
+	# Verify grouping and demonstrate the remaining identity-only obligations.
+	# ----------------------------------------------------------------------
+	def test_grouped_cache_counts(self):
+		self._run('''
+import os
+import sys
+
+from types import SimpleNamespace
+
+from almasi import o
+from birth_batch import BirthBatch
+from cache_counts import CacheCounts
+
+directory = sys.argv[1]
+type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+o.start(path=os.path.join(directory, 'ontology'))
+
+with BirthBatch(), CacheCounts() as counts:
+	# Count registration and construction share one actual LMDB commit.
+	# --------------------------------------------------------------
+	before = o.services.Memory.env.info()['last_txnid']
+	node   = o.List([81])
+	id     = node.id
+	proto  = node.__proto__
+
+	assert o.services.Memory.env.info()['last_txnid'] == before + 1
+	assert counts.get_count(id) == 1
+	assert node[0] == 81
+	assert o.services.Entity.get(id) is node
+
+	before = o.services.Memory.env.info()['last_txnid']
+	assert o.T(node) is node
+	assert o.services.Memory.env.info()['last_txnid'] == before
+
+	# Existing rollback removes new instance identities and their counts.
+	# --------------------------------------------------------------
+	try:
+		with o.services.Memory.write():
+			born    = o.List([])
+			born_id = born.id
+			assert counts.get_count(born_id) == 1
+			raise RuntimeError('abort birth')
+	except RuntimeError as error:
+		assert str(error) == 'abort birth'
+
+	assert counts.get_count(born_id) is None
+	assert born_id not in o.services.Cache.entities
+
+	# An existing record can instead be materialized inside an aborted
+	# transaction; the cache addition survives while its count rolls back.
+	# This is a deliberately negative witness, not permitted live GC.
+	# --------------------------------------------------------------
+	del node
+	assert counts.release(id)
+	assert counts.get_count(id) == 0
+
+	try:
+		with o.services.Memory.write():
+			node = o.services.Entity.get(id)
+			assert counts.get_count(id) == 1
+			raise RuntimeError('abort acquisition')
+	except RuntimeError as error:
+		assert str(error) == 'abort acquisition'
+
+	assert counts.get_count(id) == 0
+	assert o.services.Cache.entities[id] is node
+	assert o.services.Memory.has(proto)
+	assert node[0] == 81
+
+	# A pending native List iterator can hold an ID without a wrapper.
+	# --------------------------------------------------------------
+	pending = o.List([17])
+	pending_id = pending.id
+	items = o.List([o.List([]), pending])
+	snapshot = iter(items)
+	assert len(next(snapshot)) == 0
+
+	del items[1]
+	del pending
+
+	assert counts.release(pending_id)
+	assert counts.get_count(pending_id) == 0
+	assert next(snapshot).id == pending_id
+	assert counts.get_count(pending_id) == 1
+
+	print('Grouped birth: one commit; rollback acquisition and iterator obligations witnessed')
 ''')
