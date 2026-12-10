@@ -747,7 +747,7 @@ with BirthBatch():
 			if mode == 'counted':
 				scope = CacheCounts()
 			elif mode == 'delegated':
-				scope = patch.object(type(o.services.Cache), 'register', register_delegated)
+				scope = patch.object(type(o.services.Cache), 'register', staticmethod(register_delegated))
 			else:
 				scope = nullcontext()
 
@@ -775,7 +775,6 @@ with BirthBatch():
 				assert all(o.services.Memory.get(f'cache/counts/{node.id}', None) == expected for node in nodes)
 
 				del node
-
 				del nodes
 
 	with CacheCounts():
