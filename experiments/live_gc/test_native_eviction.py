@@ -36,7 +36,7 @@ import weakref
 from threading import Event, Thread
 from types import SimpleNamespace
 
-from almasi import o
+from almasi import a, o
 from native_eviction import evict
 
 
@@ -154,6 +154,102 @@ assert evict(cache, identifier, proto)
 assert o.services.Memory.has(proto)
 
 print('Native O eviction: persistent survival, 100 live acquisitions, finalizer identity')
+
+# Produce an outstanding holding snapshot and an independently owned record.
+# ----------------------------------------------------------------------
+def make_snapshot():
+	owned   = o.Dict({'title': 'independent'})
+	pending = o.Dict({'title': 'snapshot'})
+	items   = o.List([o.Dict({'title': 'first'}), pending])
+
+	o.V.gc_owned    = o.List([owned])
+	o.V.gc_snapshot = items
+
+	snapshot = iter(items)
+	assert next(snapshot)['title'] == 'first'
+
+	del items[1]
+
+	return snapshot, pending.id, pending.__proto__, owned.id, owned.__proto__
+
+
+# Observe the completion of an explicitly known set of managed executions.
+# ----------------------------------------------------------------------
+async def finish_operations(*operations):
+	done, pending = await a.await_all(*operations)
+
+	assert not pending
+
+	return done
+
+
+# Sweep only at a caller-owned checkpoint with explicitly complete roots.
+# ----------------------------------------------------------------------
+def collect_at_checkpoint(protected):
+	with o.services.Memory.write():
+		roots = {
+			key for key, entity in cache.items()
+			if type(key) is int and not isinstance(entity, type)
+		}
+		roots.update(protected)
+		removed = o.services.Garbage.collect(roots)
+
+	return removed
+
+
+worker = a.Thread(daemon=True)
+worker.start()
+
+try:
+	operation  = worker.run(make_snapshot)
+	completion = worker.run(finish_operations, operation)
+
+	assert completion.get_result(timeout=10) == {operation}
+	assert operation.is_done()
+
+	snapshot, identifier, proto, owned_id, owned_proto = operation.get_result(timeout=10)
+
+	# Completion of all admitted operations is not a complete root oracle:
+	# the result retains a snapshot with an ID and no corresponding wrapper.
+	# --------------------------------------------------------------
+	assert evict(cache, identifier, proto)
+	assert evict(cache, owned_id, owned_proto)
+	assert identifier not in cache and owned_id not in cache
+
+	# This isolated caller knows the outstanding snapshot and supplies its
+	# identity. No application work is admitted during the synchronous sweep.
+	# --------------------------------------------------------------
+	removed = worker.run(collect_at_checkpoint, {identifier}).get_result(timeout=15)
+
+	assert identifier not in removed and owned_id not in removed
+	assert o.services.Memory.has(proto)
+	assert o.services.Memory.has(owned_proto)
+	assert identifier not in cache and owned_id not in cache
+
+	node = next(snapshot)
+
+	assert node.id == identifier
+	assert node['title'] == 'snapshot'
+	assert o.V.gc_owned[0].id == owned_id
+	assert o.V.gc_owned[0]['title'] == 'independent'
+
+	snapshot.close()
+	del node
+
+	assert evict(cache, identifier, proto)
+
+	removed = worker.run(collect_at_checkpoint, set()).get_result(timeout=15)
+
+	assert identifier in removed
+	assert not o.services.Memory.has(proto)
+	assert not o.services.Id.has(identifier)
+	assert owned_id not in removed
+	assert o.services.Memory.has(owned_proto)
+	assert o.V.gc_owned[0].id == owned_id
+
+	print('Core checkpoint: completed Future retains a snapshot; protected sweep and later reclamation verified')
+finally:
+	worker.stop()
 '''
 
 		with tempfile.TemporaryDirectory(prefix='o_native_eviction_') as directory:
