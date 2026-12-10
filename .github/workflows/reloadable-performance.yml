@@ -11,11 +11,20 @@ on:
     branches: [master, split-inner-outer-changes]
     types: [opened, reopened, synchronize]
   workflow_dispatch:
+    inputs:
+      cache_experiment:
+        description: Run additional experimental cache-count comparison
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   compare:
     if: github.event_name == 'workflow_dispatch' || (github.head_ref != 'strict-native-results' && github.head_ref != 'symmetric-strict-controller')
-    name: 'almasi.o: Standard master comparison'
+    name: ${{ github.event_name == 'pull_request' && format('almasi.o:#{0}:Standard master comparison', github.event.pull_request.number) || 'almasi.o:Standard master comparison' }}
     runs-on: self-hosted
     steps:
       - name: Checkout PR
@@ -56,6 +65,8 @@ jobs:
           python_bin="$(command -v python3.11)"
           ci_root="$(mktemp -d "$RUNNER_TEMP/almasi-ci.XXXXXX")"
           echo "CI_ROOT=$ci_root" >> "$GITHUB_ENV"
+          mkdir -p "$ci_root/tmp"
+          echo "TMPDIR=$ci_root/tmp" >> "$GITHUB_ENV"
           "$python_bin" -m venv "$ci_root/venv"
           echo "$ci_root/venv/bin" >> "$GITHUB_PATH"
           "$ci_root/venv/bin/python" --version
@@ -64,8 +75,11 @@ jobs:
         run: |
           python -m pip install ./loader -r ./core/requirements.txt -r ./after/requirements.txt -r ./before/requirements.txt
           mkdir -p "$CI_ROOT/before" "$CI_ROOT/after"
-          ln -s "$GITHUB_WORKSPACE/before" "$CI_ROOT/before/almasi.o"
-          ln -s "$GITHUB_WORKSPACE/after" "$CI_ROOT/after/almasi.o"
+          set -o pipefail
+          for revision in before after; do
+            mkdir -p "$CI_ROOT/$revision/almasi.o"
+            git -C "$revision" archive HEAD | tar -x -C "$CI_ROOT/$revision/almasi.o"
+          done
           mkdir -p "$CI_ROOT/before/almasi.a" "$CI_ROOT/after/almasi.a"
           cp -a baseline_core/a.py baseline_core/lib baseline_core/root baseline_core/plugins baseline_core/requirements.txt "$CI_ROOT/before/almasi.a/"
           cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/after/almasi.a/"
@@ -79,7 +93,6 @@ jobs:
           import subprocess
           import sys
 
-          workspace = os.environ['GITHUB_WORKSPACE']
           temporary = os.environ['CI_ROOT']
           revisions = ('before', 'after')
           samples = {revision: [] for revision in revisions}
@@ -88,7 +101,7 @@ jobs:
               order = tuple(revisions) if round_index % 2 == 0 else tuple(reversed(revisions))
 
               for revision in order:
-                  root = os.path.join(workspace, revision)
+                  root = os.path.join(temporary, revision, 'almasi.o')
                   env = {
                       **os.environ,
                       'ALMASI_PATH': os.path.join(temporary, revision),
@@ -123,13 +136,24 @@ jobs:
           PY
 
       - name: Measure cache-count transition overhead on candidate O
+        if: github.event_name == 'workflow_dispatch' && inputs.cache_experiment
         env:
           ALMASI_PATH: ${{ env.CI_ROOT }}/after
-        run: python after/experiments/live_gc/benchmark_counts.py
+        run: python "$CI_ROOT/after/almasi.o/experiments/live_gc/benchmark_counts.py"
 
       - name: Clean isolated local environment
         if: always()
         run: |
           if [ -n "${CI_ROOT:-}" ]; then
-            rm -rf "$CI_ROOT"
+            case "$CI_ROOT" in
+              "$RUNNER_TEMP"/almasi-ci.*)
+                rm -rf "$CI_ROOT"
+                test ! -e "$CI_ROOT"
+                echo "Verified removal of job-owned CI directory: $CI_ROOT"
+                ;;
+              *)
+                echo "Refusing cleanup outside job-owned CI directory" >&2
+                exit 1
+                ;;
+            esac
           fi

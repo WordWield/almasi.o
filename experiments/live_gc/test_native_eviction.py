@@ -651,3 +651,124 @@ with CacheCounts() as counts:
 	batch      = statistics.median(samples['batch'])
 	print(f'Cold Dict boundary: {SIZE + 1} -> 1 commits, {individual:.3f} -> {batch:.3f} us/dict; {(batch / individual - 1) * 100:+.1f}%')
 ''')
+
+
+	# Isolate the cost of existence validation without adding count writes.
+	# ----------------------------------------------------------------------
+	def test_cache_registration_cost(self):
+		self._run('''
+import cProfile
+import os
+import pstats
+import statistics
+import sys
+import time
+
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+from almasi import o
+from birth_batch import BirthBatch
+from cache_counts import CacheCounts
+
+SIZE   = 512
+ROUNDS = 5
+
+directory = sys.argv[1]
+type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+o.start(path=os.path.join(directory, 'ontology'))
+o.Timer.enabled = False
+
+# Reproduce the former existence test for a controlled comparison.
+# ----------------------------------------------------------------------
+def has_cursor(memory, key):
+	with memory.tx.cursor() as cursor:
+		result = cursor.set_key(str(key).encode('utf-8'))
+
+	return result
+
+samples = {'cursor': [], 'get': []}
+births  = {'uncounted': [], 'counted': []}
+
+with BirthBatch(), CacheCounts() as counts:
+	with o.services.Memory.write() as memory:
+		nodes = [o.List([]) for _ in range(SIZE)]
+		memory.set('experiment/null', None, ())
+
+		keys = [node.__proto__ for node in nodes]
+		keys.extend(('experiment/null', 'experiment/missing'))
+
+		assert all(memory.has(key) == has_cursor(memory, key) for key in keys)
+		assert memory.has('experiment/null')
+		assert not memory.has('experiment/missing')
+
+		for round_index in range(ROUNDS):
+			modes = tuple(samples)
+			order = modes if round_index % 2 == 0 else tuple(reversed(modes))
+
+			for mode in order:
+				operation = has_cursor.__get__(memory) if mode == 'cursor' else memory.has
+				started   = time.perf_counter_ns()
+
+				for key in keys:
+					operation(key)
+
+				samples[mode].append((time.perf_counter_ns() - started) / len(keys) / 1000)
+
+	assert all(counts.get_count(node.id) == 1 for node in nodes)
+	del nodes
+
+# Measure native first registrations under identical outer write boundaries.
+# ----------------------------------------------------------------------
+with BirthBatch():
+	for round_index in range(ROUNDS):
+		modes = tuple(births)
+		order = modes if round_index % 2 == 0 else tuple(reversed(modes))
+
+		for mode in order:
+			scope = CacheCounts() if mode == 'counted' else nullcontext()
+
+			with scope:
+				before  = o.services.Memory.env.info()['last_txnid']
+				started = time.perf_counter_ns()
+
+				with o.services.Memory.write():
+					nodes = [o.List([]) for _ in range(SIZE)]
+
+				births[mode].append((time.perf_counter_ns() - started) / SIZE / 1000)
+				assert o.services.Memory.env.info()['last_txnid'] == before + 1
+
+				if mode == 'counted':
+					assert all(scope.get_count(node.id) == 1 for node in nodes)
+				else:
+					assert all(o.services.Memory.get(f'cache/counts/{node.id}', None) is None for node in nodes)
+
+				del nodes
+
+	with CacheCounts():
+		profile = cProfile.Profile()
+
+		with o.services.Memory.write():
+			profile.enable()
+			nodes = [o.List([]) for _ in range(SIZE)]
+			profile.disable()
+
+		# Instrumented self times diagnose costs, not unprofiled latency.
+		# --------------------------------------------------------------
+		stats = pstats.Stats(profile)
+
+		for (filename, line, name), (primitive, calls, self_time, total, callers) in stats.stats.items():
+			if (filename.endswith('cache_counts.py') and name == 'register') or (
+				filename.endswith('memory.py') and name in ('has', 'get', 'set', '__enter__', '__exit__', '_notify')
+			) or 'lmdb.Transaction' in name:
+				print(f'Registration profile: {name}: {calls} calls, self {self_time * 1e6 / SIZE:.3f}, inclusive {total * 1e6 / SIZE:.3f} us/birth')
+
+cursor = statistics.median(samples['cursor'])
+direct = statistics.median(samples['get'])
+before = statistics.median(births['uncounted'])
+after  = statistics.median(births['counted'])
+
+print(f'Existence validation: cursor {cursor:.3f} -> get {direct:.3f} us/check; {(direct / cursor - 1) * 100:+.1f}%')
+print(f'First registration within one writer: {before:.3f} -> {after:.3f} us/birth; {(after / before - 1) * 100:+.1f}%')
+o.services.Memory.env.close()
+''')

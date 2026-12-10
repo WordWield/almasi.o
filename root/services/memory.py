@@ -197,13 +197,7 @@ class MemoryBatch:
 	# Check whether key exists
 	# ----------------------------------------------------------------------
 	def has(self, key):
-		key_bytes = self.memory._key(key)
-		result    = False
-
-		with self.tx.cursor() as cur:
-			result = cur.set_key(key_bytes)
-
-		return result
+		return self.tx.get(self.memory._key(key)) is not None
 
 	# Iterate stored keys by prefix.
 	# ----------------------------------------------------------------------
