@@ -489,12 +489,10 @@ incidental   = iter([unrelated_id])
 
 del unrelated
 
-roots    = Collector.compact_conservatively()
-baseline = Collector.get_iterator_roots()
-pins     = Collector.get_snapshot_roots()
+roots = Collector.compact_conservatively()
+pins  = Collector.get_snapshot_roots()
 
-assert baseline is not None
-assert unrelated_id in baseline
+assert pins is not None
 assert unrelated_id not in pins
 assert unrelated_id not in roots
 
@@ -559,13 +557,11 @@ gc.freeze()
 
 try:
 	assert gc.get_freeze_count() > 0
-	assert Collector.get_iterator_roots() is None
 	assert Collector.get_snapshot_roots() is None
 	assert next(iterator) == 2
 finally:
 	gc.unfreeze()
 
-assert Collector.get_iterator_roots() is not None
 assert Collector.get_snapshot_roots() is not None
 ''')
 
@@ -649,7 +645,7 @@ assert all(before[str(identifier)][2] for identifier in lost | retained)
 del unused, a, b
 
 roots = Collector.compact_conservatively()
-pins  = Collector.get_iterator_roots()
+pins  = Collector.get_snapshot_roots()
 
 assert pins is not None
 
