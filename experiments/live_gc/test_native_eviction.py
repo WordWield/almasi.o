@@ -12,6 +12,7 @@
 
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import sysconfig
@@ -43,6 +44,7 @@ class TestNativeEviction(unittest.TestCase):
 			)
 
 			self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+			shutil.copyfile(os.path.join(os.path.dirname(code), 'cache_counts.py'), os.path.join(directory, 'cache_counts.py'))
 
 			result = subprocess.run(
 				[sys.executable, '-c', source, directory],
@@ -288,196 +290,96 @@ finally:
 
 		self._run(source)
 
-	# Disprove GIL-only admission with an actual committed but unpublished birth.
-	# Compare coordinator death before and after LMDB commits.
+	# Verify counts across independent O runtimes without Bus or Transport.
 	# ----------------------------------------------------------------------
-	def test_gil_rendezvous_birth(self):
+	def test_cache_counts(self):
 		self._run('''
-import fcntl
-import json
 import os
+import subprocess
 import sys
-import time
 
-from types         import SimpleNamespace
-from unittest.mock import patch
+from types import SimpleNamespace
 
-from almasi import a, o
-from native_eviction import park
-
-TIMEOUT = 12
-
-
-# Exchange only test checkpoints, never infer admission from these files.
-# ----------------------------------------------------------------------
-def wait_for_file(path):
-	deadline = time.monotonic() + TIMEOUT
-
-	while time.monotonic() < deadline and not (os.path.isfile(path) and os.path.getsize(path)):
-		time.sleep(0.01)
-
-	assert os.path.isfile(path) and os.path.getsize(path)
-
-
-# Capture the exact native O constructor after record commit and before read.
-# ----------------------------------------------------------------------
-def trace_birth(frame, event, arg):
-	if event == 'line' and frame.f_code is o.T.__new__.__code__:
-		state = frame.f_locals
-
-		if 'version' in state and state['self'] is o.Undefined:
-			sys.settrace(None)
-
-			proto      = f"{state['sub_cls'].__proto__}._{state['version']}"
-			identifier = o.services.Id.hash(proto)
-
-			assert o.services.Memory.has(proto)
-			assert identifier not in o.services.Cache.entities
-			assert o.services.Id.get(identifier) == proto
-
-			roots = [
-				key for key, entity in o.services.Cache.entities.items()
-				if type(key) is int and not isinstance(entity, type)
-			]
-
-			with open(manifest + '.tmp', 'w', encoding='utf-8') as stream:
-				json.dump({'id': identifier, 'proto': proto, 'roots': roots}, stream)
-
-			os.replace(manifest + '.tmp', manifest)
-			wait_for_file(locked)
-
-			with open(gate, 'a+b') as admission, open(parked, 'wb') as ready:
-				park(admission.fileno(), ready.fileno())
-
-			# The OS lock has been released by coordinator death in both
-			# histories. It is not a commit acknowledgement or cache repair.
-			# ------------------------------------------------------
-			assert o.services.Id.get(identifier) == proto
-			assert o.services.Memory.has(proto) == (mode == 'abort')
-
-	return trace_birth
-
-
-# Use a native Core execution for the real constructor.
-# ----------------------------------------------------------------------
-def create_birth():
-	sys.settrace(trace_birth)
-
-	try:
-		node = o.List([])
-	finally:
-		sys.settrace(None)
-
-	return node
-
-
-# Run collection with the deliberately incomplete cache-only root snapshot.
-# ----------------------------------------------------------------------
-def collect_birth():
-	with open(manifest, encoding='utf-8') as stream:
-		report = json.load(stream)
-
-	identifier = report['id']
-	proto      = report['proto']
-	roots      = set(report['roots'])
-
-	roots.update(
-		key for key, entity in o.services.Cache.entities.items()
-		if type(key) is int and not isinstance(entity, type)
-	)
-
-	assert identifier not in roots
-
-	with open(gate, 'a+b') as admission:
-		fcntl.flock(admission, fcntl.LOCK_EX)
-
-		with open(locked, 'wb') as ready:
-			ready.write(b'1')
-
-		wait_for_file(parked)
-
-		# No writer is held by the peer. Its Python execution is parked
-		# with the GIL held, but its record has not reached Cache.
-		# ------------------------------------------------------
-		with o.services.Memory.write() as memory:
-			assert memory.has(proto)
-			removed = o.services.Garbage.collect(roots)
-			assert identifier in removed
-
-			if mode == 'abort':
-				os._exit(0)
-
-		assert not o.services.Memory.has(proto)
-		os._exit(0)
-
+from almasi import o
+from cache_counts import CacheCounts
 
 directory = sys.argv[1]
+type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+o.start(path=os.path.join(directory, 'ontology'))
 
-if len(sys.argv) == 4:
-	mode     = sys.argv[2]
-	role     = sys.argv[3]
-	folder   = os.path.join(directory, mode)
-	store    = os.path.join(folder, 'ontology')
-	manifest = os.path.join(folder, 'birth.json')
-	locked   = os.path.join(folder, 'locked')
-	parked   = os.path.join(folder, 'parked')
-	gate     = os.path.join(store, 'admission.lock')
+with CacheCounts() as counts:
+	if len(sys.argv) == 4:
+		identifier = int(sys.argv[2])
+		mode       = sys.argv[3]
+		node       = o.services.Entity.get(identifier)
 
-	type(o).__app__ = SimpleNamespace(__lib_path__=folder)
-	o.start(path=store)
+		assert counts.get_count(identifier) == 2
+		assert o.services.Entity.get(identifier) is node
+		assert node[0] == 81
 
-	worker = a.Thread(daemon=True)
-	worker.start()
-
-	try:
-		if role == 'peer':
-			node = worker.run(create_birth).get_result(timeout=25)
-
-			with open(manifest, encoding='utf-8') as stream:
-				report = json.load(stream)
-
-			assert node.id == report['id']
-			assert o.services.Entity.get(node.id) is node
-			assert o.services.Memory.has(node.__proto__) == (mode == 'abort')
-
-			# A fresh committed lookup is independent of the stale Id zone.
-			# ------------------------------------------------------
-			with o.services.Memory.read() as memory:
-				assert memory.has(f'ids/{node.id}') == (mode == 'abort')
-
-			with open(os.path.join(folder, 'verified'), 'wb') as result:
-				result.write(b'1')
+		if mode == 'release':
+			del node
+			assert counts.release(identifier)
+			assert counts.get_count(identifier) == 1
 		else:
-			worker.run(collect_birth).get_result(timeout=25)
-	finally:
-		worker.stop()
-else:
-	with patch.object(a.A, '__app__', a.Directory(a, directory, 'gil_rendezvous')):
-		for mode in ('abort', 'commit'):
-			folder = os.path.join(directory, mode)
-			os.mkdir(folder)
+			os._exit(0)
+	else:
+		with o.services.Memory.write():
+			node = o.List([81])
 
-			peer = a.Process(mode + '_peer', [sys.executable, '-c', sys.orig_argv[2], directory, mode, 'peer'])
-			gc   = a.Process(mode + '_collector', [sys.executable, '-c', sys.orig_argv[2], directory, mode, 'collector'])
+		identifier = node.id
+		proto      = node.__proto__
 
-			peer.start()
+		assert counts.get_count(identifier) == 1
 
-			try:
-				wait_for_file(os.path.join(folder, 'birth.json'))
-				gc.start()
+		# Repeated acquisition and cache hits do not write count metadata.
+		# --------------------------------------------------------------
+		before = o.services.Memory.env.info()['last_txnid']
 
-				try:
-					assert gc.wait(timeout=25) == 0, list(gc.stderr.read())
-					assert peer.wait(timeout=25) == 0, list(peer.stderr.read())
-					assert os.path.isfile(os.path.join(folder, 'verified'))
-				finally:
-					if gc.state.load()['status'] == 'running':
-						gc.stop()
-						gc.wait(timeout=10)
-			finally:
-				if peer.state.load()['status'] == 'running':
-					peer.stop()
-					peer.wait(timeout=10)
+		for index in range(100):
+			assert o.services.Entity.get(identifier) is node
+			assert node[0] == 81
+			o.services.Cache.register(node)
 
-			print('GIL birth rendezvous: ' + mode + ' witness verified')
+		assert o.services.Memory.env.info()['last_txnid'] == before
+		assert counts.get_count(identifier) == 1
+		assert not counts.release(identifier)
+		assert o.services.Memory.env.info()['last_txnid'] == before
+
+		for mode in ('release', 'crash'):
+			result = subprocess.run(
+				[sys.executable, '-c', sys.orig_argv[2], directory, str(identifier), mode],
+				capture_output=True, text=True, timeout=25,
+			)
+			assert result.returncode == 0, result.stdout + result.stderr
+
+			if mode == 'release':
+				assert counts.get_count(identifier) == 1
+			else:
+				assert counts.get_count(identifier) == 2
+
+		del node
+
+		assert counts.release(identifier)
+		assert counts.get_count(identifier) == 1
+		assert not counts.release(identifier)
+		assert o.services.Memory.has(proto)
+
+		# A dead peer leaves a conservative positive count, not an unsafe zero.
+		# --------------------------------------------------------------
+		node = o.services.Entity.get(identifier)
+		assert counts.get_count(identifier) == 2
+		assert node[0] == 81
+		del node
+		assert counts.release(identifier)
+		assert counts.get_count(identifier) == 1
+
+		other = o.List([])
+		other_id = other.id
+		del other
+		assert counts.release(other_id)
+		assert counts.get_count(other_id) == 0
+		assert not counts.release(other_id)
+
+		print('Cache counts: first/last transitions, cached reads, two processes, crash retention')
 ''')

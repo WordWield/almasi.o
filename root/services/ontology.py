@@ -60,7 +60,10 @@ class Ontology(o.Singleton):
 				self._initialize_storage(tree_mode)
 
 				if first:
-					o.services.Garbage.collect(set())
+					with o.services.Memory.write() as memory:
+						memory.unset_all('garbage/', ())
+						memory.unset_all('cache/counts/', ())
+						o.services.Garbage.collect(set())
 			finally:
 				# Admission excludes peers during the exclusive-to-shared transition.
 				# --------------------------------------------------------------

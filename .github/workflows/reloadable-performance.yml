@@ -122,6 +122,11 @@ jobs:
               stream.write(report + '\n')
           PY
 
+      - name: Measure cache-count transition overhead on candidate O
+        env:
+          ALMASI_PATH: ${{ env.CI_ROOT }}/after
+        run: python after/experiments/live_gc/benchmark_counts.py
+
       - name: Clean isolated local environment
         if: always()
         run: |

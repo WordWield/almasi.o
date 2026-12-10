@@ -6,10 +6,6 @@
  */
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
-#include <errno.h>
-#include <sys/file.h>
-#include <time.h>
-#include <unistd.h>
 
 #ifdef Py_GIL_DISABLED
 #error This experiment requires GIL-enabled CPython
@@ -66,42 +62,8 @@ static PyObject *evict(PyObject *self, PyObject *args) {
 	Py_RETURN_TRUE;
 }
 
-/*
- * Experimental rendezvous: acknowledge while holding the GIL, then wait
- * for the existing admission lock to become available. Timeout is a test
- * failure, not permission to resume during a production sweep.
- */
-static PyObject *park(PyObject *self, PyObject *args) {
-	int gate, ready;
-
-	if (!PyArg_ParseTuple(args, "ii", &gate, &ready))
-		return NULL;
-
-	if (write(ready, "1", 1) != 1)
-		return PyErr_SetFromErrno(PyExc_OSError);
-
-	const struct timespec interval = {0, 10000000};
-
-	for (int attempt = 0; attempt < 1500; ++attempt) {
-		if (flock(gate, LOCK_SH | LOCK_NB) == 0) {
-			if (flock(gate, LOCK_UN) < 0)
-				return PyErr_SetFromErrno(PyExc_OSError);
-			Py_RETURN_NONE;
-		}
-
-		if (errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR)
-			return PyErr_SetFromErrno(PyExc_OSError);
-
-		nanosleep(&interval, NULL);
-	}
-
-	PyErr_SetString(PyExc_TimeoutError, "Experimental rendezvous timed out");
-	return NULL;
-}
-
 static PyMethodDef methods[] = {
 	{"evict", evict, METH_VARARGS, "Release a cache-exclusive wrapper."},
-	{"park", park, METH_VARARGS, "Hold the GIL until the admission lock is released."},
 	{NULL, NULL, 0, NULL}
 };
 

@@ -108,9 +108,5 @@ class Garbage(o.Singleton):
 					memory.unset(f'tree/parents/{identifier}', identifier)
 					memory.unset(f'{ROOT_PROTO}.__auth__/{identifier}', (root_id, identifier))
 
-			# Retire metadata from the previous collector in the same commit.
-			# --------------------------------------------------------------
-			memory.unset_all('garbage/refcounts/', None)
-			memory.unset_all('garbage/items/', None)
 
 		return removed
