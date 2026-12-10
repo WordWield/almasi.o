@@ -923,3 +923,144 @@ else:
 	assert not o.services.Memory.has(proto)
 	assert not o.services.Memory.has(f'ids/{identifier}')
 ''')
+
+	# Prove that draining a managed process set does not exclude another
+	# native O participant, even when it has no Transport connection.
+	# ----------------------------------------------------------------------
+	def test_core_process_membership(self):
+		self._run('''
+import fcntl
+import json
+import os
+import sys
+import time
+
+from types         import SimpleNamespace
+from unittest.mock import patch
+
+from almasi import a, o
+
+
+# Publish a child's completed startup without using the O notification stream.
+# ----------------------------------------------------------------------
+def read_manifest(name):
+	path     = os.path.join(directory, name + '.json')
+	deadline = time.monotonic() + 10
+
+	while not os.path.isfile(path) and time.monotonic() < deadline:
+		time.sleep(0.01)
+
+	with open(path, encoding='utf-8') as stream:
+		result = json.load(stream)
+
+	return result
+
+
+# Probe the same exclusive membership condition used by first-opener GC.
+# ----------------------------------------------------------------------
+def has_exclusive_membership():
+	with open(os.path.join(store, 'admission.lock'), 'a+b') as admission:
+		fcntl.flock(admission, fcntl.LOCK_EX)
+
+		with open(os.path.join(store, 'lifetime.lock'), 'a+b') as lifetime:
+			try:
+				fcntl.flock(lifetime, fcntl.LOCK_EX | fcntl.LOCK_NB)
+			except BlockingIOError:
+				result = False
+			else:
+				result = True
+
+	return result
+
+
+directory = sys.argv[1]
+store     = os.path.join(directory, 'ontology')
+
+if len(sys.argv) == 3:
+	name = sys.argv[2]
+
+	type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+	o.start(path=store)
+
+	node = o.List([name])
+
+	if name == 'managed':
+		o.V.gc_owner = o.List(['persistent'])
+
+	path = os.path.join(directory, name + '.json')
+
+	with open(path + '.tmp', 'w', encoding='utf-8') as stream:
+		json.dump({'id': node.id, 'proto': node.__proto__}, stream)
+
+	os.replace(path + '.tmp', path)
+
+	# An independent process can retain a live wrapper without participating
+	# in another application's Thread, Future or Transport lifecycle.
+	# --------------------------------------------------------------
+	sys.stdin.buffer.read()
+
+	assert node[0] == name
+	assert o.services.Entity.get(node.id) is node
+	assert o.services.Memory.has(node.__proto__)
+else:
+	with patch.object(a.A, '__app__', a.Directory(a, directory, 'gc_lifecycle')):
+		managed = a.Process('managed', [sys.executable, '-c', sys.orig_argv[2], directory, 'managed'])
+		other   = a.Process('independent', [sys.executable, '-c', sys.orig_argv[2], directory, 'independent'])
+		worker  = a.Thread(daemon=True)
+
+		worker.start()
+		managed.start()
+
+		try:
+			first = read_manifest('managed')
+
+			other.start()
+
+			try:
+				second = read_manifest('independent')
+
+				assert not has_exclusive_membership()
+
+				managed.stdin.close()
+				completed = worker.run(managed.wait, timeout=10)
+
+				assert completed.get_result(timeout=12) == 0
+				assert completed.is_done()
+				assert managed.state.load()['status'] == 'exited'
+
+				# The entire known execution and process set has finished.
+				# The other O process is still a lifetime member, despite
+				# not opening a Transport connection.
+				# ------------------------------------------------------
+				assert other.state.load()['status'] == 'running'
+				assert not has_exclusive_membership()
+
+				other.stdin.close()
+				assert worker.run(other.wait, timeout=10).get_result(timeout=12) == 0
+				assert has_exclusive_membership()
+			finally:
+				if other.state.load()['status'] == 'running':
+					other.stop()
+					other.wait(timeout=10)
+		finally:
+			if managed.state.load()['status'] == 'running':
+				managed.stop()
+				managed.wait(timeout=10)
+
+			worker.stop()
+
+	# Reuse the actual first-opener sweep only after all lifetime members
+	# have exited. Neither management status nor a Future is its oracle.
+	# --------------------------------------------------------------
+	type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+	o.start(path=store)
+
+	assert list(o.V.gc_owner) == ['persistent']
+
+	with o.services.Memory.read() as memory:
+		for report in (first, second):
+			assert not memory.has(report['proto'])
+			assert not memory.has(f"ids/{report['id']}")
+
+	print('Core process membership: unknown peer excludes collection; first-opener sweep preserves persistent root')
+''')
