@@ -806,3 +806,149 @@ print(f'First registration within one writer: {before:.3f} -> {after:.3f} us/bir
 print(f'Fused registration: {delegated:.3f} -> {after:.3f} us/birth; {(after / delegated - 1) * 100:+.1f}%')
 o.services.Memory.env.close()
 ''')
+
+
+	# Integrate the proven native writer boundary with actual O rollback.
+	# ----------------------------------------------------------------------
+	def test_ownership_survives_actual_rollback(self):
+		self._run('''
+import os
+import subprocess
+import sys
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from almasi import o
+from birth_batch import BirthBatch
+from cache_counts import CacheCounts
+
+directory = sys.argv[1]
+type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+o.start(path=os.path.join(directory, 'ontology'))
+
+# Parent and child are native LMDB transactions, not application savepoints.
+# ----------------------------------------------------------------------
+class OwnershipWrite:
+	def __init__(self, parent, child):
+		self.parent      = parent
+		self.child       = child
+		self.acquisitions = []
+
+	def __exit__(self, exc_type, exc, tb):
+		try:
+			if exc_type is None:
+				self.child.commit()
+			else:
+				self.child.abort()
+
+				for identifier, proto in self.acquisitions:
+					if self.parent.get(proto.encode('utf-8')) is not None:
+						key = f'cache/counts/{identifier}'.encode('utf-8')
+						raw = self.parent.get(key)
+						count = o.services.Memory.from_bytes(raw) if raw is not None else 0
+						self.parent.put(key, o.services.Memory.to_bytes(count + 1))
+		except BaseException:
+			self.parent.abort()
+			raise
+
+		self.parent.commit()
+
+		return False
+
+batch_type = type(o.services.Memory.write())
+enter      = batch_type.__enter__
+
+# Retain MemoryBatch's existing nesting, failure, restoration and notification.
+# ----------------------------------------------------------------------
+def enter_owned(batch):
+	outer  = batch.write and batch.tx is None
+	result = enter(batch)
+
+	if outer:
+		try:
+			child = batch.memory.env.begin(write=True, parent=batch.tx)
+			batch.ctx = OwnershipWrite(batch.tx, child)
+			batch.tx  = child
+		except BaseException:
+			batch.__exit__(*sys.exc_info())
+			raise
+
+	return result
+
+# Track only completed first cache acquisitions in the active child.
+# --------------------------------------------------------------
+def register_owned(entity):
+	if isinstance(entity, type):
+		register(entity)
+	else:
+		with o.services.Memory.write() as batch:
+			new = entity.id not in o.services.Cache.entities
+			register(entity)
+
+			if new and o.services.Cache.entities.get(entity.id) is entity:
+				batch.ctx.acquisitions.append((entity.id, entity.__proto__))
+
+
+with BirthBatch(), CacheCounts() as counts:
+	register = counts.register
+
+
+	with patch.object(batch_type, '__enter__', enter_owned), patch.object(
+		type(o.services.Cache), 'register', staticmethod(register_owned)
+	):
+		with o.services.Memory.write():
+			node = o.List([81])
+
+		identifier = node.id
+		proto      = node.__proto__
+		assert counts.get_count(identifier) == 1
+
+		del node
+		assert counts.release(identifier)
+		assert counts.get_count(identifier) == 0
+
+		before = o.services.Memory.env.info()['last_txnid']
+
+		try:
+			with o.services.Memory.write():
+				node = o.services.Entity.get(identifier)
+				assert counts.get_count(identifier) == 1
+
+				node.append(17)
+				born    = o.List([])
+				born_id = born.id
+				born_proto = born.__proto__
+
+				assert counts.get_count(born_id) == 1
+				raise RuntimeError('abort actual O write')
+		except RuntimeError as error:
+			assert str(error) == 'abort actual O write'
+
+		assert o.services.Memory.env.info()['last_txnid'] == before + 1
+		assert counts.get_count(identifier) == 1
+		assert o.services.Entity.get(identifier) is node
+		assert list(node) == [81]
+		assert counts.get_count(born_id) is None
+		assert not o.services.Memory.has(born_proto)
+		assert born_id not in o.services.Cache.entities
+
+		# Existing birth, release and re-acquisition remain single commits.
+		# --------------------------------------------------------------
+		del node
+
+		before = o.services.Memory.env.info()['last_txnid']
+		assert counts.release(identifier)
+		assert counts.get_count(identifier) == 0
+		assert o.services.Memory.env.info()['last_txnid'] == before + 1
+
+		before = o.services.Memory.env.info()['last_txnid']
+		node = o.services.Entity.get(identifier)
+		assert counts.get_count(identifier) == 1
+		assert o.services.Entity.get(identifier) is node
+		assert o.services.Memory.env.info()['last_txnid'] == before + 1
+
+		print('Actual O ownership: rollback restores List values and canonical wrapper, conserves old count, discards aborted birth; one commit')
+
+o.services.Memory.env.close()
+''')
