@@ -26,9 +26,9 @@ class List(o.T):
 	# ----------------------------------------------------------------------
 	@classmethod
 	def __read__(cls, version):
-		self = super().__read__(version)
-
-		self.__load_items__()
+		with o.services.Memory.write():
+			self = super().__read__(version)
+			self.__load_items__()
 
 		return self
 
@@ -37,7 +37,8 @@ class List(o.T):
 	def __getitem__(self, index):
 		o.Timer.start('o.List.__getitem__')
 
-		value = o.services.Entity.value(self.__items__[index])
+		items = self.__items__
+		value = o.services.Entity.value(items[index])
 
 		o.Timer.stop('o.List.__getitem__')
 		return value
@@ -53,7 +54,7 @@ class List(o.T):
 			old_id = self.__items__[index]
 			child  = o.services.Entity.cast(item_type, value)
 
-			if old_id != child.id:
+			if o.TREE_MODE and old_id != child.id:
 				self.__link__(child)
 				self.__unlink__(o.services.Entity.get(old_id))
 
@@ -67,7 +68,9 @@ class List(o.T):
 	# ----------------------------------------------------------------------
 	def __delitem__(self, index):
 		with o.services.Memory.write():
-			self.__unlink__(o.services.Entity.get(self.__items__[index]))
+			if o.TREE_MODE:
+				self.__unlink__(o.services.Entity.get(self.__items__[index]))
+
 			items = list(self.__items__)
 			del items[index]
 			self.__save_items__(items)
@@ -103,8 +106,6 @@ class List(o.T):
 	# ----------------------------------------------------------------------
 	def __cast_in__(self, value):
 		new_children = []
-		additions    = []
-		remaining    = Counter(self.__dict__.get('__items__', []))
 		item_type    = o.T if self.__class__.__annotation__.value is None else o.TMeta.__embody__(self.__class__.__annotation__.value.annotation)
 
 		with o.services.Memory.write():
@@ -112,24 +113,26 @@ class List(o.T):
 				child = o.services.Entity.cast(item_type, item)
 				new_children.append(child)
 
-			for child in new_children:
-				if remaining[child.id] > 0:
-					remaining[child.id] -= 1
-				else:
-					additions.append(child)
-
 			if o.TREE_MODE:
-				pending = set()
+				remaining = Counter(self.__dict__.get('__items__', []))
+				additions = []
+				pending   = set()
+
+				for child in new_children:
+					if remaining[child.id] > 0:
+						remaining[child.id] -= 1
+					else:
+						additions.append(child)
 
 				for child in additions:
 					self.__link__(child, check_only=True, pending=pending)
 
-			for child in additions:
-				self.__link__(child)
+				for child in additions:
+					self.__link__(child)
 
-			for old_id, count in remaining.items():
-				for _ in range(count):
-					self.__unlink__(o.services.Entity.get(old_id))
+				for old_id, count in remaining.items():
+					for _ in range(count):
+						self.__unlink__(o.services.Entity.get(old_id))
 
 			self.__save_items__([child.id for child in new_children])
 
@@ -141,22 +144,23 @@ class List(o.T):
 		for item in items:
 			buffer.extend(item.to_bytes(8, ENDIAN))
 
-		object.__setattr__(self, '__items__', list(items))
 		self.__zone__.set('__items__', bytes(buffer))
+		object.__setattr__(self, '__items__', o.services.Garbage.retain(items))
 
 	# Load list ids
 	# ----------------------------------------------------------------------
 	def __load_items__(self):
-		value = self.__zone__.get('__items__', b'')
-		items = []
+		with o.services.Memory.write() as memory:
+			value = memory.get(f'{self.__proto__}.__items__', b'')
+			items = []
 
-		if isinstance(value, list):
-			items = value
-		else:
-			for i in range(0, len(value), 8):
-				items.append(int.from_bytes(value[i:i + 8], ENDIAN))
+			if isinstance(value, list):
+				items = value
+			else:
+				for i in range(0, len(value), 8):
+					items.append(int.from_bytes(value[i:i + 8], ENDIAN))
 
-		object.__setattr__(self, '__items__', items)
+			object.__setattr__(self, '__items__', o.services.Garbage.retain(items))
 
 	# ======================================================================
 	# PUBLIC METHODS
@@ -169,7 +173,10 @@ class List(o.T):
 
 		with o.services.Memory.write():
 			child = o.services.Entity.cast(item_type, value)
-			self.__link__(child)
+
+			if o.TREE_MODE:
+				self.__link__(child)
+
 			items = list(self.__items__)
 			items.append(child.id)
 			self.__save_items__(items)

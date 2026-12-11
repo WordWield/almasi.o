@@ -228,12 +228,16 @@ class Migration(o.Singleton):
 						parent = o.services.Entity.get(key.rsplit('.', 1)[0])
 
 						if change['new'] is None:
-							parent.__unlink__(o.services.Entity.get(old_id))
+							if o.TREE_MODE:
+								parent.__unlink__(o.services.Entity.get(old_id))
+
 							memory.unset(key, parent.id)
 						else:
 							child = o.services.Entity.cast(target, value)
-							parent.__link__(child)
-							parent.__unlink__(o.services.Entity.get(old_id))
+							if o.TREE_MODE:
+								parent.__link__(child)
+								parent.__unlink__(o.services.Entity.get(old_id))
+
 							memory.set(key, child.id, parent.id)
 					else:
 						raise RuntimeError(

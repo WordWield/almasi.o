@@ -26,16 +26,6 @@ class V(o.T):
 		super().__delattr__(name)
 		delattr(self.__class__, name)
 
-	# Retain the root independently of ordinary garbage collection.
-	# ----------------------------------------------------------------------
-	@classmethod
-	def __read__(cls, version):
-		self = super().__read__(version)
-
-		object.__setattr__(self, '__refcount__', 1)
-
-		return self
-
 	# Expose a detached snapshot without creating tree ownership edges.
 	# ----------------------------------------------------------------------
 	@property

@@ -77,7 +77,6 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 		
 		with o.services.Memory.write():
 			field    = self.__class__._.__getattr__(name)
-			old_id   = self.__zone__.get(name, UNDEFINED)
 			is_null = value is None or isinstance(value, o.Null)
 
 			if is_null and getattr(field, 'default', UNDEFINED) is None:
@@ -88,10 +87,14 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 			child_id = child.id
 			value    = o.services.Entity.value(child_id)
 
-			if old_id != child_id:
-				self.__link__(child)
-				if old_id is not UNDEFINED:
-					self.__unlink__(o.services.Entity.get(old_id))
+			if o.TREE_MODE:
+				old_id = o.services.Memory.get(f'{self.__proto__}.{name}', UNDEFINED)
+
+				if old_id != child_id:
+					self.__link__(child)
+
+					if old_id is not UNDEFINED:
+						self.__unlink__(o.services.Entity.get(old_id))
 
 			self.__zone__.set(name, child_id)
 
@@ -108,22 +111,21 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 		if name.startswith('_'):
 			raise AttributeError(name)
 		
-		with o.services.Memory.read():
-			value = UNDEFINED
+		with o.services.Memory.write() as memory:
+			value    = UNDEFINED
+			child_id = memory.get(f'{self.__proto__}.{name}', UNDEFINED)
 
-			if self.__zone__.has(name):
-				value = o.services.Entity.value(self.__zone__.get(name))
+			if child_id is not UNDEFINED:
+				value = o.services.Entity.value(child_id)
 				object.__setattr__(self, name, value)
-			elif self.__class__.__has_field__(name):
+		if child_id is UNDEFINED:
+			if self.__class__.__has_field__(name):
 				value = getattr(self.__class__, name, UNDEFINED)
-
-				if value is UNDEFINED:
-					raise AttributeError(f'Field `{name}` is not defined on `{self.__class__.__proto__}`')
 			else:
 				value = self.__get_builtin_attr__(name)
 
-				if value is UNDEFINED:
-					raise AttributeError(f'Field `{name}` is not defined on `{self.__class__.__proto__}`')
+			if value is UNDEFINED:
+				raise AttributeError(f'Field `{name}` is not defined on `{self.__class__.__proto__}`')
 		
 		o.Timer.stop('o.Object.__getattr__')
 		return value
@@ -163,17 +165,19 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 			raise AttributeError(f'Field `{name}` is not defined on `{self.__class__.__proto__}`')
 
 		with o.services.Memory.write():
-			child_id = self.__zone__.get(name, UNDEFINED)
+			child_id = o.services.Memory.get(f'{self.__proto__}.{name}', UNDEFINED)
 			if child_id is UNDEFINED:
 				raise AttributeError(name)
-			self.__unlink__(o.services.Entity.get(child_id))
+			if o.TREE_MODE:
+				self.__unlink__(o.services.Entity.get(child_id))
+
 			self.__zone__.unset(name)
 
 		if name in self.__dict__:
 			object.__delattr__(self, name)
 
 
-	# Validate and register a holding edge before notifying garbage collection.
+	# Validate and register a holding edge when the ontology is a tree.
 	# ----------------------------------------------------------------------
 	def __link__(self, child, check_only=False, pending=None):
 		if o.TREE_MODE:
@@ -200,10 +204,6 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 				else:
 					raise ValueError('Child already has a parent')
 
-				if not check_only:
-					o.services.Garbage.on_instance_link(child)
-		elif not check_only:
-			o.services.Garbage.on_instance_link(child)
 
 	# Remove a holding edge and its parent relationship.
 	# ----------------------------------------------------------------------
@@ -217,9 +217,6 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 				else:
 					raise ValueError('Parent mismatch')
 
-				o.services.Garbage.on_instance_unlink(child)
-		else:
-			o.services.Garbage.on_instance_unlink(child)
 
 	# Read instance from memory based on class and version
 	# ----------------------------------------------------------------------
@@ -234,7 +231,6 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 		object.__setattr__(self, '__version__', version_number )
 		object.__setattr__(self, '__proto__',   proto          )
 		object.__setattr__(self, '__zone__',    o.services.Memory.zone(f'{proto}.'))
-		object.__setattr__(self, '__refcount__', 0             )
 
 		o.services.Cache.register(self)
 
@@ -287,13 +283,19 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 	def __dependants__(self, path=None):
 		path = self.__proto__ if path is None else path
 
-		with o.services.Memory.read():
-			for name, child_id in self.__zone__.items():
-				child = UNDEFINED
+		with o.services.Memory.write():
+			fields = {
+				name: child_id
+				for name, child_id in self.__zone__.items()
+				if '.' not in name and not name.startswith('_')
+			}
+			# Retain the actual IDs until this suspended generator finishes.
+			# A set also preserves enumeration after an explicit drop.
+			# --------------------------------------------------------------
+			snapshot = o.services.Garbage.retain(set(fields.values()))
 
-				if '.' not in name and not name.startswith('_'):
-					child = o.services.Entity.get(child_id)
-					yield name, f'{path}.{name}', child
+		for name, child_id in fields.items():
+			yield name, f'{path}.{name}', o.services.Entity.get(child_id)
 
 	# Cast Python-visible value into entity
 	# ----------------------------------------------------------------------
@@ -316,7 +318,7 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 		self
 	) -> 'o.T | None':
 		if o.TREE_MODE:
-			with o.services.Memory.read() as memory:
+			with o.services.Memory.write() as memory:
 				parent_id = memory.get(f'tree/parents/{self.id}', None)
 				parent    = o.services.Entity.get(parent_id) if parent_id is not None else None
 		else:
@@ -361,7 +363,7 @@ class T(o.TReloadableModule, metaclass=o.TMeta):
 			if route is not UNDEFINED:
 				o.services.Route.unset(route)
 
-		o.services.Cache.unregister(entity)
+			o.services.Cache.unregister(entity)
 
 	# Serialize class or instance into spec
 	# ----------------------------------------------------------------------

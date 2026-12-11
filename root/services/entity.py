@@ -17,15 +17,22 @@ class Entity(o.Singleton):
 	# Resolve an entity by cached id or proto, loading it on a cache miss.
 	# ----------------------------------------------------------------------
 	def get(self, id_or_proto):
-		entity = o.services.Cache.entities.get(id_or_proto, UNDEFINED)
-		proto  = UNDEFINED
+		entities = o.services.Cache.entities
+		entity   = entities.get(id_or_proto, UNDEFINED)
 
 		if entity is UNDEFINED:
-			if   isinstance(id_or_proto, int) : proto = o.services.Id.get(id_or_proto, UNDEFINED)
-			elif isinstance(id_or_proto, str) : proto = id_or_proto
+			with o.services.Memory.write() as memory:
+				entity = entities.get(id_or_proto, UNDEFINED)
+				proto  = UNDEFINED
 
-		if proto is not UNDEFINED:
-			entity = eval(proto)
+				if entity is UNDEFINED:
+					if isinstance(id_or_proto, int):
+						proto = memory.get(f'ids/{id_or_proto}', UNDEFINED)
+					elif isinstance(id_or_proto, str):
+						proto = id_or_proto
+
+					if proto is not UNDEFINED:
+						entity = eval(proto)
 
 		return entity
 

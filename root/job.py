@@ -420,7 +420,6 @@ class Job(a.Logger):
 			if os.path.isdir(path):
 				shutil.rmtree(path)
 			del self._jobs()[self._id]
-			o.services.Garbage.collect()
 			Job._instances.pop(self._key, None)
 		else:
 			raise ValueError(f'Refusing to erase symbolic link: {path}')

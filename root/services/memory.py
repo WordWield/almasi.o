@@ -8,6 +8,7 @@
 # Delegates: Committed change delivery to ObjectChangeQueue.
 # ==============================================================================
 
+import logging
 import os
 from threading import local
 
@@ -20,7 +21,10 @@ UNDEFINED = o.Undefined
 
 class MemoryBatch:
 
+	_RETAINED_PREFIX = 'garbage/retained/'  # Snapshot obligations independent of application rollback.
+	_COUNT_PREFIX    = 'garbage/counts/'    # Shared cache membership counts.
 
+	_counts = None  # First local membership state for identities touched by this writer.
 
 	# Create batch with lazily tracked rollback caches.
 	# ----------------------------------------------------------------------
@@ -39,8 +43,15 @@ class MemoryBatch:
 	# ----------------------------------------------------------------------
 	def __enter__(self):
 		if self.tx is None:
-			self.ctx    = self.memory.env.begin(write=self.write)
-			self.tx     = self.ctx.__enter__()
+			self.ctx = self.memory.env.begin(write=self.write)
+
+			try:
+				self.tx = self.memory.env.begin(write=True, parent=self.ctx) if self.write else self.ctx
+			except BaseException:
+				self.ctx.abort()
+				self.ctx = None
+				raise
+
 			self.ids    = [] if self.write else None
 			self.failed = False
 			self.zones  = None
@@ -62,17 +73,55 @@ class MemoryBatch:
 			aborted   = self.failed
 			committed = False
 			ids       = self.ids
+			zones     = self.zones
+			removed   = self.removed
+			counts    = self._counts
 
 			try:
-				if aborted:
-					self.ctx.__exit__(RuntimeError, RuntimeError('Transaction aborted'), None)
+				if self.write:
+					if aborted:
+						retained = list(self.items(self._RETAINED_PREFIX))
+						self.tx.abort()
+
+						# The parent still excludes every competing writer during restoration.
+						# --------------------------------------------------------------
+						self.tx      = self.ctx
+						self.depth   = 1
+						self.failed  = False
+						self.ids     = []
+						self.zones   = None
+						self.removed = None
+						self._counts = None
+
+						if counts is not None:
+							counts = {key: (was_member, self.get(key, 0)) for key, was_member in counts.items()}
+
+						self._restore_retained(retained)
+						self._restore_cache(ids, zones, removed)
+						self._restore_counts(counts)
+
+						if self.failed:
+							raise RuntimeError('Lifetime restoration failed')
+
+					else:
+						self.tx.commit()
+						self.tx = self.ctx
+
+					self.ctx.commit()
 				else:
 					self.ctx.__exit__(exc_type, exc, tb)
-					committed = exc_type is None
-			finally:
-				zones   = self.zones
-				removed = self.removed
 
+				committed = not aborted
+			except BaseException:
+				if self.write:
+					# An uncertain native lifetime commit cannot return a live runtime.
+					# Ordinary application exceptions use the parent rollback above.
+					# --------------------------------------------------------------
+					logging.exception('Critical O lifetime transaction failure')
+					os._exit(1)
+				else:
+					raise
+			finally:
 				transactions = memory._transactions.__dict__
 
 				if self.write:
@@ -84,19 +133,10 @@ class MemoryBatch:
 				self.failed  = False
 				self.zones   = None
 				self.removed = None
+				self._counts = None
 				self.tx      = None
 				self.ctx     = None
-
-				if not committed and self.write:
-					if zones is not None:
-						for zone in zones:
-							zone.cache.clear()
-
-						if ids is not None:
-							ids.extend(zone.owner_id for zone in zones if zone.owner_id is not None)
-
-					if ids is None or ids or removed:
-						o.services.Cache.restore(ids, removed)
+				self.depth   = 0
 
 
 			if committed and self.write and (ids is None or ids):
@@ -109,6 +149,53 @@ class MemoryBatch:
 				raise RuntimeError('Transaction aborted after an earlier failure')
 
 		return False
+
+	# Keep obligations acquired during an aborted application write for surviving IDs.
+	# ----------------------------------------------------------------------
+	def _restore_retained(self, rows):
+		for key, ids in rows:
+			if self.get(key, None) != ids:
+				survivors = []
+
+				for identifier in ids:
+					proto = self.get(f'ids/{identifier}', None)
+
+					if proto is not None and self.has(proto):
+						survivors.append(identifier)
+
+				if survivors:
+					self.set(key, survivors, ())
+
+	# Restore only membership differences that survive the application's rollback.
+	# ----------------------------------------------------------------------
+	def _restore_counts(self, counts):
+		if counts is not None:
+			entities = o.services.Cache.entities
+
+			for key, (was_member, previous) in counts.items():
+				identifier = int(key[len(self._COUNT_PREFIX):])
+				entity     = entities.get(identifier)
+				is_member  = entity is not None and not isinstance(entity, type) and self.has(entity.__proto__)
+				count      = previous + int(is_member) - int(was_member)
+
+				if count >= 0:
+					if self.get(key, 0) != count:
+						self.set(key, count, ())
+				else:
+					raise RuntimeError(f'Invalid restored membership count: {identifier}')
+
+	# Restore the existing canonical cache after application data has rolled back.
+	# ----------------------------------------------------------------------
+	def _restore_cache(self, ids, zones, removed):
+		if zones is not None:
+			for zone in zones:
+				zone.cache.clear()
+
+			if ids is not None:
+				ids.extend(zone.owner_id for zone in zones if zone.owner_id is not None)
+
+		if ids is None or ids or removed:
+			o.services.Cache.restore(ids, removed)
 
 	# Track a zone only when another scope owns the open write transaction.
 	# ----------------------------------------------------------------------
@@ -140,6 +227,19 @@ class MemoryBatch:
 	def set(self, key, value, owner_id):
 		try:
 			memory = self.memory
+
+			# The first count transition determines the local pre-write membership.
+			# --------------------------------------------------------------
+			if type(owner_id) is tuple and not owner_id and isinstance(key, str) and key.startswith(self._COUNT_PREFIX):
+				if self._counts is None:
+					self._counts = {}
+
+				if key not in self._counts:
+					previous = self.get(key, 0)
+
+					if previous != value:
+						self._counts[key] = value < previous
+
 			self.tx.put(memory._key(key), memory.to_bytes(value))
 
 			self._notify(owner_id)
@@ -197,13 +297,7 @@ class MemoryBatch:
 	# Check whether key exists
 	# ----------------------------------------------------------------------
 	def has(self, key):
-		key_bytes = self.memory._key(key)
-		result    = False
-
-		with self.tx.cursor() as cur:
-			result = cur.set_key(key_bytes)
-
-		return result
+		return self.tx.get(self.memory._key(key)) is not None
 
 	# Iterate stored keys by prefix.
 	# ----------------------------------------------------------------------

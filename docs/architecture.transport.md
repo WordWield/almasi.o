@@ -34,6 +34,8 @@ The service derives the daemon script path from its own `__file__` with `os.path
 
 `o.start()` defaults to **in-process only**: it does not initialize `Transport` or launch the daemon. `o.start(multiprocess=True)` activates IPC for that ontology after ObjectChangeQueue, `Memory` and ontology classes are ready. The first client starts the daemon if its Unix socket is absent. A nonblocking OS file lock prevents simultaneous processes from creating competing relays. Other clients connect to that same socket.
 
+Ontology startup separately holds OS lifetime membership for its canonical LMDB directory, even when Transport is disabled. Admission serializes first-opener rooted collection; later openers skip startup GC while another process is alive. Transport connectivity is not proof of lifetime. This startup-only guarantee requires all sharing processes to use the updated runtime; it does not authorize live collection.
+
 Once enabled in a process, Transport remains active for the application lifetime.
 Repeated `o.start()` calls raise `RuntimeError`; transport policy is fixed at startup. There is no public Transport.close(). Its receiver worker is a daemon thread.
 Each multiprocess ontology registers its existing change-queue barrier at
