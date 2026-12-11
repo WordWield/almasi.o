@@ -52,6 +52,7 @@ class CacheCounts:
 		*identifiers  # Candidate identities in this maintenance batch.
 	):
 		released = []
+		holding  = []
 
 		for identifier in identifiers:
 			entity = self._cache.entities.get(identifier)
@@ -60,8 +61,13 @@ class CacheCounts:
 				proto = entity.__proto__
 				del entity
 
-				if evict(self._cache.entities, identifier, proto):
+				result = evict(self._cache.entities, identifier, proto)
+
+				if result:
 					released.append(identifier)
+					holding.append(result)
+
+				del result
 
 		if released:
 			with o.services.Memory.write() as memory:
@@ -74,4 +80,5 @@ class CacheCounts:
 					else:
 						raise RuntimeError(f'Released instance had no counted membership: {identifier}')
 
+		holding.clear()
 		return released

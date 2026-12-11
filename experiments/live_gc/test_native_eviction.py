@@ -34,7 +34,7 @@ class TestNativeEviction(unittest.TestCase):
 			include  = sysconfig.get_path('include')
 			suffix   = sysconfig.get_config_var('EXT_SUFFIX')
 			module   = os.path.join(directory, 'native_eviction' + suffix)
-			code     = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'native_eviction.c')
+			code     = os.path.realpath(os.path.join(os.path.dirname(__file__), '../../root/services/native_eviction.c'))
 
 			build = subprocess.run(
 				compiler + ['-I' + include, code, '-o', module],
@@ -1130,4 +1130,147 @@ with CacheCounts() as counts:
 	print('Actual regular-object dependant snapshot: zero-count detached ID retained until generator close')
 
 o.services.Memory.env.close()
+''')
+
+	# Verify actual runtime collection, not the experimental compactor.
+	# ----------------------------------------------------------------------
+	def test_production_collection(self):
+		self._run('''
+import os
+import sys
+import weakref
+
+from types import SimpleNamespace
+
+from almasi import o
+
+directory = sys.argv[1]
+type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+o.start(path=os.path.join(directory, 'ontology'))
+
+memory = o.services.Memory
+cache  = o.services.Cache.entities
+live   = o.List([81])
+lost   = o.List([])
+lost_id = lost.id
+lost_proto = lost.__proto__
+watched = o.List([17])
+watched_id = watched.id
+observer = weakref.ref(watched)
+
+left  = o.List([])
+right = o.List([left])
+left.append(right)
+cycle = {left.id, right.id}
+
+del lost, watched, left, right
+
+removed = o.services.Garbage.collect(set())
+assert lost_id in removed and cycle <= removed
+assert not memory.has(lost_proto)
+assert not memory.has(f'garbage/counts/{lost_id}')
+assert o.services.Entity.get(live.id) is live
+assert cache[watched_id] is observer()
+
+del observer
+assert watched_id in o.services.Garbage.collect(set())
+
+# A finalizer can reenter O only after the native release has been accounted.
+# --------------------------------------------------------------
+resolved = []
+
+class Outgoing:
+	def __init__(self, identifier):
+		self.identifier = identifier
+
+	def __del__(self):
+		resolved.append(o.services.Entity.get(self.identifier))
+
+node = o.List([23])
+identifier = node.id
+object.__setattr__(node, '_outgoing', Outgoing(identifier))
+del node
+
+removed = o.services.Garbage.collect(set())
+assert identifier not in removed
+assert len(resolved) == 1
+assert resolved[0][0] == 23
+assert o.services.Entity.get(identifier) is resolved[0]
+assert memory.get(f'garbage/counts/{identifier}') == 1
+
+resolved.clear()
+assert identifier in o.services.Garbage.collect(set())
+assert not memory.has(f'garbage/counts/{identifier}')
+
+print('Production GC: native cache release, detached cycle reclamation, weak observation, finalizer reentry and exact count')
+''')
+
+	# A failed native parent commit must not return an uncounted live runtime.
+	# ----------------------------------------------------------------------
+	def test_fatal_parent_commit(self):
+		self._run('''
+import os
+import subprocess
+import sys
+
+from types import SimpleNamespace
+
+from almasi import o
+
+directory = sys.argv[1]
+type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+o.start(path=os.path.join(directory, 'ontology'))
+memory = o.services.Memory
+
+if len(sys.argv) == 3:
+	identifier = int(sys.argv[2])
+
+	class FailingParent:
+		def __init__(self, transaction):
+			self.transaction = transaction
+
+		def __getattr__(self, name):
+			return getattr(self.transaction, name)
+
+		def commit(self):
+			self.transaction.abort()
+			raise RuntimeError('injected native parent commit failure')
+
+	class FailingEnvironment:
+		def __init__(self, environment):
+			self.environment = environment
+
+		def __getattr__(self, name):
+			return getattr(self.environment, name)
+
+		def begin(self, write=False, parent=None):
+			if parent is not None:
+				return self.environment.begin(write=True, parent=parent.transaction)
+			transaction = self.environment.begin(write=write)
+			return FailingParent(transaction) if write else transaction
+
+	memory.env = FailingEnvironment(memory.env)
+	with memory.write():
+		node = o.services.Entity.get(identifier)
+		node.append(99)
+		print('pending', flush=True)
+
+	print('continued', flush=True)
+else:
+	node = o.List([81])
+	identifier = node.id
+	result = subprocess.run(
+		[sys.executable, '-c', sys.orig_argv[2], directory, str(identifier)],
+		capture_output=True, text=True, timeout=30,
+	)
+
+	assert result.returncode == 1, result
+	assert 'pending' in result.stdout
+	assert 'continued' not in result.stdout
+	assert 'Critical O lifetime transaction failure' in result.stderr
+	assert 'injected native parent commit failure' in result.stderr
+	assert memory.get(f'garbage/counts/{identifier}') == 1
+	o.services.Cache.invalidate([identifier])
+	assert list(node) == [81]
+	print('Fatal parent commit: fail-stop and durable parent rollback verified')
 ''')

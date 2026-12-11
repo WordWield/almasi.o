@@ -10,7 +10,13 @@
 # Requires: An exclusive maintenance interval established by the caller.
 # ==============================================================================
 
+import importlib.util
+import os
 import re
+import shlex
+import subprocess
+import sysconfig
+import tempfile
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -26,6 +32,7 @@ class Garbage(o.Singleton):
 
 	_session   = None  # Unique namespace for this runtime's retained records.
 	_snapshots = None  # Weak ownership of the actual native ID containers.
+	_evict     = None  # Native cache-exclusive release operation.
 
 	class _SnapshotList(list):
 		__slots__ = ('__weakref__',)  # Observe native list lifetime without realizing its values.
@@ -36,6 +43,56 @@ class Garbage(o.Singleton):
 	# ======================================================================
 	# PRIVATE METHODS
 	# ======================================================================
+
+	# Load the native release primitive on the first actual cache compaction.
+	# ----------------------------------------------------------------------
+	def _get_eviction(self):
+		if self._evict is None:
+			compiler = shlex.split(sysconfig.get_config_var('LDSHARED'))
+			include  = sysconfig.get_path('include')
+			suffix   = sysconfig.get_config_var('EXT_SUFFIX')
+			source   = os.path.join(o.__path__, 'services', 'native_eviction.c')
+
+			with tempfile.TemporaryDirectory(prefix='o_native_eviction_') as directory:
+				path = os.path.join(directory, 'native_eviction' + suffix)
+				subprocess.run(
+					compiler + ['-I' + include, source, '-o', path],
+					capture_output = True,
+					text           = True,
+					check          = True,
+					timeout        = 60,
+				)
+				spec   = importlib.util.spec_from_file_location('native_eviction', path)
+				module = importlib.util.module_from_spec(spec)
+				spec.loader.exec_module(module)
+				self._evict = module.evict
+
+		return self._evict
+
+	# Release cache-exclusive wrappers before taking the durable root union.
+	# ----------------------------------------------------------------------
+	def _release_cache(self, memory, roots, records):
+		entities   = o.services.Cache.entities
+		candidates = (records.keys() & entities.keys()) - roots
+
+		if candidates:
+			evict = self._get_eviction()
+
+			for identifier in candidates:
+				released = evict(entities, identifier, records[identifier])
+
+				if released:
+					key   = f'{self._COUNT_PREFIX}{identifier}'
+					count = memory.get(key, 0)
+
+					if count > 0:
+						memory.set(key, count - 1, ())
+					else:
+						raise RuntimeError(f'Released instance had no cache membership: {identifier}')
+
+				# Reentrant finalizers can now acquire a fresh counted membership.
+				# --------------------------------------------------------------
+				del released
 
 	# Discover all persistent holding edges without materializing wrappers.
 	# ----------------------------------------------------------------------
@@ -119,6 +176,15 @@ class Garbage(o.Singleton):
 		roots: set[int]  # Complete conservative union of live instance IDs.
 	) -> set[int]:
 		with o.services.Memory.write() as memory:
+			records = {
+				int(key.rsplit('/', 1)[1]): proto
+				for key, proto in memory.items('ids/')
+				if re.fullmatch(r'_[0-9]+', proto.rsplit('.', 1)[-1])
+			}
+			self._release_cache(memory, roots, records)
+
+			# Outgoing finalizers may have changed the graph during release.
+			# --------------------------------------------------------------
 			records = {
 				int(key.rsplit('/', 1)[1]): proto
 				for key, proto in memory.items('ids/')

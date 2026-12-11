@@ -8,6 +8,7 @@
 # Delegates: Committed change delivery to ObjectChangeQueue.
 # ==============================================================================
 
+import logging
 import os
 from threading import local
 
@@ -71,7 +72,6 @@ class MemoryBatch:
 			memory    = self.memory
 			aborted   = self.failed
 			committed = False
-			restored  = False
 			ids       = self.ids
 			zones     = self.zones
 			removed   = self.removed
@@ -103,7 +103,6 @@ class MemoryBatch:
 						if self.failed:
 							raise RuntimeError('Lifetime restoration failed')
 
-						restored = True
 					else:
 						self.tx.commit()
 						self.tx = self.ctx
@@ -114,11 +113,14 @@ class MemoryBatch:
 
 				committed = not aborted
 			except BaseException:
-				if self.tx is not self.ctx:
-					self.tx.abort()
-
-				self.ctx.abort()
-				raise
+				if self.write:
+					# An uncertain native lifetime commit cannot return a live runtime.
+					# Ordinary application exceptions use the parent rollback above.
+					# --------------------------------------------------------------
+					logging.exception('Critical O lifetime transaction failure')
+					os._exit(1)
+				else:
+					raise
 			finally:
 				transactions = memory._transactions.__dict__
 
@@ -136,8 +138,6 @@ class MemoryBatch:
 				self.ctx     = None
 				self.depth   = 0
 
-				if not committed and self.write and not restored:
-					self._restore_cache(ids, zones, removed)
 
 			if committed and self.write and (ids is None or ids):
 				try:

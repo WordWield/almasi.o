@@ -59,7 +59,7 @@ if __name__ == '__main__':
 			compiler = shlex.split(sysconfig.get_config_var('LDSHARED'))
 			include  = sysconfig.get_path('include')
 
-			subprocess.run(compiler + ['-I' + include, os.path.join(source, 'native_eviction.c'), '-o', module], check=True)
+			subprocess.run(compiler + ['-I' + include, os.path.realpath(os.path.join(source, '../../root/services/native_eviction.c')), '-o', module], check=True)
 			for name in ('cache_counts.py', 'birth_batch.py'):
 				shutil.copyfile(os.path.join(source, name), os.path.join(directory, name))
 
