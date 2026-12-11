@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 from functools import partial
 from types import SimpleNamespace
@@ -191,6 +192,86 @@ def verify_local(directory):
 	print('P4: existing Cache.unregister rollback restored exact aliases; closed local sweep reclaimed records; peer contention deferred; old iterator survived until release', flush=True)
 
 
+# Refresh only persistent instance views through the existing Cache contract.
+# The detached native iterator still owns its old container.
+# ----------------------------------------------------------------------
+def verify_normalization(directory):
+	Node = o.T.extend('P5Node', child=o.F(o.T, default=None))
+	left = Node()
+	right = Node()
+	left.child = right
+	right.child = left
+	assert left.child is right
+	assert right.child is left
+	cycle = {left.id, right.id}
+	del left, right
+
+	held = Node()
+	child = Node()
+	held.child = child
+	assert held.child is child
+	child_id = child.id
+	del child
+
+	stale = o.List([Node(), Node()])
+	snapshot = o.List([Node(), Node()])
+	stale_id = stale[1].id
+	pending_id = snapshot[1].id
+	o.V.p5_stale = stale
+	o.V.p5_snapshot = snapshot
+	iterator = iter(snapshot)
+	next(iterator)
+
+	peer = start(directory, 'candidate-mutate')
+
+	try:
+		assert read(peer)['mutated']
+		finish(peer)
+	finally:
+		if peer.poll() is None:
+			peer.kill()
+			peer.communicate(timeout=TIMEOUT)
+
+	# Both local views still have their old items, whereas the committed
+	# lists no longer hold those IDs. P2's native census retains the
+	# snapshot but not the ordinary stale container's pending ID.
+	# --------------------------------------------------------------
+	assert len(stale) == len(snapshot) == 2
+	assert stale[1].id == stale_id
+	roots = get_roots()
+	assert cycle <= roots
+	assert pending_id in roots
+
+	with o.services.Memory.read() as memory:
+		records = get_records(memory)
+		assert cycle.isdisjoint(get_unreachable(records, roots))
+		assert stale_id in get_unreachable(records, roots)
+
+	before = get_state()
+	started = time.perf_counter_ns()
+	o.services.Cache.invalidate(records.keys())
+	elapsed = (time.perf_counter_ns() - started) / 1e6
+
+	assert get_state() == before
+	assert len(stale) == len(snapshot) == 1
+	roots = get_roots()
+	assert cycle.isdisjoint(roots)
+	assert held.id in roots
+	assert pending_id in roots
+	assert stale_id not in roots
+	result = sweep()
+	assert cycle <= result
+	assert stale_id in result
+	assert child_id not in result
+	assert pending_id not in result
+	assert held.child.id == child_id
+	assert next(iterator).id == pending_id
+	iterator.close()
+	del iterator
+	assert pending_id in sweep()
+	print(f'P5: Cache.invalidate removed cache-only cycles and refreshed stale peer edges without storage writes; held child and old iterator conserved; {len(records)} records, {elapsed:.3f} ms', flush=True)
+
+
 # Use the genuine startup path for the negative control; replace only Garbage
 # in the isolated candidate, leaving every production source unchanged.
 # ----------------------------------------------------------------------
@@ -219,6 +300,10 @@ def run(directory, mode, arguments):
 				if mode == 'candidate-peer':
 					print(json.dumps({'ready': True}), flush=True)
 					assert sys.stdin.readline().strip() == 'exit'
+				elif mode == 'candidate-mutate':
+					del o.V.p5_stale[1]
+					del o.V.p5_snapshot[1]
+					print(json.dumps({'mutated': True}), flush=True)
 				else:
 					# No unrelated execution or user finalizers in this fixture.
 					enabled = gc.isenabled()
@@ -226,6 +311,7 @@ def run(directory, mode, arguments):
 
 					try:
 						verify_local(directory)
+						verify_normalization(directory)
 					finally:
 						if enabled:
 							gc.enable()
