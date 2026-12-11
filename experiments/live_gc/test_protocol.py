@@ -68,7 +68,7 @@ class TestProtocol(unittest.TestCase):
 				o.services.Id.zone.cache.clear()
 				o.services.Cache.invalidate_all()
 
-				assert not o.services.Id.has(stale_id)
+				assert o.services.Id.has(stale_id)
 				assert len(items) == 0
 				assert live['value'] == 7
 				assert o.services.Entity.get(live.id) is live
@@ -218,12 +218,11 @@ class TestProtocol(unittest.TestCase):
 					self.assertNotIn(live.id, removed)
 					self.assertNotIn(key_id, removed)
 					self.assertTrue(o.services.Id.has(key_id))
-					self.assertTrue(cycle_ids <= removed)
-					self.assertIn(stale_id, removed)
-					self.assertFalse(o.services.Id.has(stale_id))
-
-					with self.assertRaises(LookupError):
-						list(selection)
+					self.assertTrue(cycle_ids.isdisjoint(removed))
+					self.assertNotIn(stale_id, removed)
+					self.assertTrue(o.services.Id.has(stale_id))
+					self.assertIn(next(iter(selection)).id, cycle_ids)
+					del selection
 
 					connection.send('refresh')
 					self.assertEqual(self._receive(connection), 'refreshed')
@@ -251,6 +250,9 @@ class TestProtocol(unittest.TestCase):
 
 					self.assertIn(remote_id, removed)
 					self.assertFalse(o.services.Id.has(remote_id))
+					self.assertTrue(cycle_ids <= removed)
+					# The crashed peer's old snapshot remains conservative until exclusive startup.
+					self.assertTrue(o.services.Id.has(stale_id))
 					self.assertEqual(list(o.V.gc_list), [9])
 					self.assertEqual(live['local'], 3)
 					self.assertEqual(o.V.gc_dict['key'], 11)

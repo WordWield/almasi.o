@@ -20,7 +20,7 @@ UNDEFINED = o.Undefined
 
 class MemoryBatch:
 
-
+	_RETAINED_PREFIX = 'garbage/retained/'  # Lifetime metadata independent of application rollback.
 
 	# Create batch with lazily tracked rollback caches.
 	# ----------------------------------------------------------------------
@@ -39,8 +39,15 @@ class MemoryBatch:
 	# ----------------------------------------------------------------------
 	def __enter__(self):
 		if self.tx is None:
-			self.ctx    = self.memory.env.begin(write=self.write)
-			self.tx     = self.ctx.__enter__()
+			self.ctx = self.memory.env.begin(write=self.write)
+
+			try:
+				self.tx = self.memory.env.begin(write=True, parent=self.ctx) if self.write else self.ctx
+			except BaseException:
+				self.ctx.abort()
+				self.ctx = None
+				raise
+
 			self.ids    = [] if self.write else None
 			self.failed = False
 			self.zones  = None
@@ -61,18 +68,48 @@ class MemoryBatch:
 			memory    = self.memory
 			aborted   = self.failed
 			committed = False
+			restored  = False
 			ids       = self.ids
+			zones     = self.zones
+			removed   = self.removed
 
 			try:
-				if aborted:
-					self.ctx.__exit__(RuntimeError, RuntimeError('Transaction aborted'), None)
+				if self.write:
+					if aborted:
+						retained = list(self.items(self._RETAINED_PREFIX))
+						self.tx.abort()
+
+						# The parent still excludes every competing writer during restoration.
+						# --------------------------------------------------------------
+						self.tx      = self.ctx
+						self.depth   = 1
+						self.failed  = False
+						self.ids     = []
+						self.zones   = None
+						self.removed = None
+						self._restore_retained(retained)
+						self._restore_cache(ids, zones, removed)
+
+						if self.failed:
+							raise RuntimeError('Lifetime restoration failed')
+
+						restored = True
+					else:
+						self.tx.commit()
+						self.tx = self.ctx
+
+					self.ctx.commit()
 				else:
 					self.ctx.__exit__(exc_type, exc, tb)
-					committed = exc_type is None
-			finally:
-				zones   = self.zones
-				removed = self.removed
 
+				committed = not aborted
+			except BaseException:
+				if self.tx is not self.ctx:
+					self.tx.abort()
+
+				self.ctx.abort()
+				raise
+			finally:
 				transactions = memory._transactions.__dict__
 
 				if self.write:
@@ -86,18 +123,10 @@ class MemoryBatch:
 				self.removed = None
 				self.tx      = None
 				self.ctx     = None
+				self.depth   = 0
 
-				if not committed and self.write:
-					if zones is not None:
-						for zone in zones:
-							zone.cache.clear()
-
-						if ids is not None:
-							ids.extend(zone.owner_id for zone in zones if zone.owner_id is not None)
-
-					if ids is None or ids or removed:
-						o.services.Cache.restore(ids, removed)
-
+				if not committed and self.write and not restored:
+					self._restore_cache(ids, zones, removed)
 
 			if committed and self.write and (ids is None or ids):
 				try:
@@ -109,6 +138,35 @@ class MemoryBatch:
 				raise RuntimeError('Transaction aborted after an earlier failure')
 
 		return False
+
+	# Keep obligations acquired during an aborted application write for surviving IDs.
+	# ----------------------------------------------------------------------
+	def _restore_retained(self, rows):
+		for key, ids in rows:
+			if self.get(key, None) != ids:
+				survivors = []
+
+				for identifier in ids:
+					proto = self.get(f'ids/{identifier}', None)
+
+					if proto is not None and self.has(proto):
+						survivors.append(identifier)
+
+				if survivors:
+					self.set(key, survivors, ())
+
+	# Restore the existing canonical cache after application data has rolled back.
+	# ----------------------------------------------------------------------
+	def _restore_cache(self, ids, zones, removed):
+		if zones is not None:
+			for zone in zones:
+				zone.cache.clear()
+
+			if ids is not None:
+				ids.extend(zone.owner_id for zone in zones if zone.owner_id is not None)
+
+		if ids is None or ids or removed:
+			o.services.Cache.restore(ids, removed)
 
 	# Track a zone only when another scope owns the open write transaction.
 	# ----------------------------------------------------------------------

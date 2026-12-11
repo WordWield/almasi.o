@@ -175,23 +175,19 @@ class TMeta(type(o.TReloadableModule)):
 	# Iterate persisted instances of this exact class
 	# ----------------------------------------------------------------------
 	def __instances__(cls):
-		names = set()
+		with o.services.Memory.write():
+			ids = set()
 
-		for key in cls.__zone__.keys():
-			name = key.split('.')[0]
+			for key in cls.__zone__.keys():
+				name = key.split('.')[0]
 
-			if o.TMeta.is_instance_version(name):
-				names.add(name)
+				if o.TMeta.is_instance_version(name):
+					ids.add(o.services.Id.hash(f'{cls.__proto__}.{name}'))
 
-		entities = o.services.Cache.entities
+			snapshot = o.services.Garbage.retain(ids)
 
-		for name in names:
-			instance = entities.get(f'{cls.__proto__}.{name}')
-
-			if instance is None:
-				instance = cls.__read__(name)
-
-			yield instance
+		for identifier in snapshot:
+			yield o.services.Entity.get(identifier)
 
 	# Resolve nearest public parent
 	# ----------------------------------------------------------------------

@@ -41,7 +41,7 @@ class Selection(o.Module):
 			else:
 				raise TypeError('Expected O selection candidates')
 
-		self._members = ids
+		self._members = o.services.Garbage.retain(ids)
 
 	# Resolve the original entities without retaining a second object cache.
 	# ----------------------------------------------------------------------
@@ -81,7 +81,7 @@ class Selection(o.Module):
 	# Retain validated identities in the representation owned by this selection.
 	# ----------------------------------------------------------------------
 	def _retain(self, ids):
-		return set(ids)
+		return o.services.Garbage.retain(set(ids))
 
 	# ======================================================================
 	# PUBLIC METHODS

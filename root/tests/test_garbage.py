@@ -79,12 +79,12 @@ else:
 	with open(os.path.join(directory, 'ids.json'), encoding='utf-8') as stream:
 		ids = json.load(stream)
 
+	assert not any(o.services.Memory.keys('garbage/'))
 	assert o.V.gc_items[0].id == ids['kept']
 	assert o.V.gc_items[0]['value'] == 7
 	assert o.V.gc_dict['key'] == 11
 	assert o.services.Id.has(ids['key'])
 	assert not any(o.services.Id.has(identifier) for identifier in ids['lost'])
-	assert not any(o.services.Memory.keys('garbage/'))
 
 	if o.TREE_MODE:
 		assert o.V.gc_items[0].parent is o.V.gc_items

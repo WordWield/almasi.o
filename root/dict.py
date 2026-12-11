@@ -48,9 +48,9 @@ class Dict(o.T):
 	# ----------------------------------------------------------------------
 	@classmethod
 	def __read__(cls, version):
-		self = super().__read__(version)
-
-		self.__load_items__()
+		with o.services.Memory.write():
+			self = super().__read__(version)
+			self.__load_items__()
 
 		return self
 
@@ -63,29 +63,30 @@ class Dict(o.T):
 			buffer.extend(key_id.to_bytes(8, ENDIAN))
 			buffer.extend(value_id.to_bytes(8, ENDIAN))
 
-		object.__setattr__(self, '__items__', dict(items))
 		self.__zone__.set('__items__', bytes(buffer))
+		object.__setattr__(self, '__items__', o.services.Garbage.retain(items))
 
 	# Load dict ids
 	# ----------------------------------------------------------------------
 	def __load_items__(self):
-		value   = self.__zone__.get('__items__', b'')
-		items   = {}
-		key_ids = {}
+		with o.services.Memory.write() as memory:
+			value   = memory.get(f'{self.__proto__}.__items__', b'')
+			items   = {}
+			key_ids = {}
 
-		if isinstance(value, dict):
-			items = value
-		else:
-			for i in range(0, len(value), 16):
-				key_id   = int.from_bytes(value[i:i + 8], ENDIAN)
-				value_id = int.from_bytes(value[i + 8:i + 16], ENDIAN)
-				items[key_id] = value_id
+			if isinstance(value, dict):
+				items = value
+			else:
+				for i in range(0, len(value), 16):
+					key_id   = int.from_bytes(value[i:i + 8], ENDIAN)
+					value_id = int.from_bytes(value[i + 8:i + 16], ENDIAN)
+					items[key_id] = value_id
 
-		for key_id in items:
-			key_ids[self._key_id(o.services.Entity.get(key_id))] = key_id
+			for key_id in items:
+				key_ids[self._key_id(o.services.Entity.get(key_id))] = key_id
 
-		object.__setattr__(self, '__items__', items)
-		object.__setattr__(self, '__key_ids__', key_ids)
+			object.__setattr__(self, '__items__', o.services.Garbage.retain(items))
+			object.__setattr__(self, '__key_ids__', key_ids)
 
 	# Get dict item
 	# ----------------------------------------------------------------------

@@ -827,74 +827,40 @@ directory = sys.argv[1]
 type(o).__app__ = SimpleNamespace(__lib_path__=directory)
 o.start(path=os.path.join(directory, 'ontology'))
 
-# Parent and child are native LMDB transactions, not application savepoints.
+# Exercise the actual parent/child runtime and add experimental count repair
+# at its existing rollback boundary; the production count path is not enabled.
 # ----------------------------------------------------------------------
-class OwnershipWrite:
-	def __init__(self, parent, child):
-		self.parent      = parent
-		self.child       = child
-		self.acquisitions = []
+batch_type   = type(o.services.Memory.write())
+restore      = batch_type._restore_retained
+acquisitions = []
 
-	def __exit__(self, exc_type, exc, tb):
-		try:
-			if exc_type is None:
-				self.child.commit()
-			else:
-				self.child.abort()
+def restore_owned(batch, rows):
+	restore(batch, rows)
 
-				for identifier, proto in self.acquisitions:
-					if self.parent.get(proto.encode('utf-8')) is not None:
-						key = f'garbage/counts/{identifier}'.encode('utf-8')
-						raw = self.parent.get(key)
-						count = o.services.Memory.from_bytes(raw) if raw is not None else 0
-						self.parent.put(key, o.services.Memory.to_bytes(count + 1))
-		except BaseException:
-			self.parent.abort()
-			raise
+	for identifier, proto in acquisitions:
+		if batch.has(proto):
+			key = f'garbage/counts/{identifier}'
+			batch.set(key, batch.get(key, 0) + 1, ())
 
-		self.parent.commit()
+	acquisitions.clear()
 
-		return False
-
-batch_type = type(o.services.Memory.write())
-enter      = batch_type.__enter__
-
-# Retain MemoryBatch's existing nesting, failure, restoration and notification.
-# ----------------------------------------------------------------------
-def enter_owned(batch):
-	outer  = batch.write and batch.tx is None
-	result = enter(batch)
-
-	if outer:
-		try:
-			child = batch.memory.env.begin(write=True, parent=batch.tx)
-			batch.ctx = OwnershipWrite(batch.tx, child)
-			batch.tx  = child
-		except BaseException:
-			batch.__exit__(*sys.exc_info())
-			raise
-
-	return result
-
-# Track only completed first cache acquisitions in the active child.
-# --------------------------------------------------------------
 def register_owned(entity):
 	if isinstance(entity, type):
 		register(entity)
 	else:
-		with o.services.Memory.write() as batch:
+		with o.services.Memory.write():
 			new = entity.id not in o.services.Cache.entities
 			register(entity)
 
 			if new and o.services.Cache.entities.get(entity.id) is entity:
-				batch.ctx.acquisitions.append((entity.id, entity.__proto__))
+				acquisitions.append((entity.id, entity.__proto__))
 
 
 with BirthBatch(), CacheCounts() as counts:
 	register = counts.register
 
 
-	with patch.object(batch_type, '__enter__', enter_owned), patch.object(
+	with patch.object(batch_type, '_restore_retained', restore_owned), patch.object(
 		type(o.services.Cache), 'register', staticmethod(register_owned)
 	):
 		with o.services.Memory.write():
@@ -908,6 +874,7 @@ with BirthBatch(), CacheCounts() as counts:
 		assert counts.release(identifier)
 		assert counts.get_count(identifier) == 0
 
+		acquisitions.clear()
 		before = o.services.Memory.env.info()['last_txnid']
 
 		try:
@@ -997,48 +964,19 @@ with lmdb.open(directory, sync=False) as env:
 		assert (identifier in roots) == (expected == 'retained')
 """
 
-# Native containers with weak-reference support retain normal iteration.
-# They contain IDs only, not O wrappers or duplicated materialized values.
-# ----------------------------------------------------------------------
-class SnapshotList(list):
-	__slots__ = ('__weakref__',)
-
-class SnapshotDict(dict):
-	__slots__ = ('__weakref__',)
-
-
 directory = sys.argv[1]
 store     = os.path.join(directory, 'ontology')
 type(o).__app__ = SimpleNamespace(__lib_path__=directory)
 o.start(path=store)
 
-snapshots = weakref.WeakValueDictionary()
-
-# Register one row per native ID snapshot, in the publication writer.
-# ----------------------------------------------------------------------
-def publish(snapshot):
-	if isinstance(snapshot, dict):
-		identifiers = set(snapshot) | set(snapshot.values())
-	else:
-		identifiers = set(snapshot)
-
-	if identifiers:
-		key = SESSION + str(id(snapshot))
-
-		with o.services.Memory.write() as memory:
-			memory.set(key, list(identifiers), ())
-			snapshots[key] = snapshot
-
-	return snapshot
-
-# Retire only dead snapshots belonging to this process, under the writer.
-# A dead owner process leaves conservative rows until exclusive startup.
+# Use real GC maintenance with a complete local wrapper root set.
 # ----------------------------------------------------------------------
 def retire():
-	with o.services.Memory.write() as memory:
-		for key in list(memory.keys(SESSION)):
-			if key not in snapshots:
-				memory.unset(key, ())
+	roots = {
+		identifier for identifier, entity in o.services.Cache.entities.items()
+		if type(identifier) is int and not isinstance(entity, type)
+	}
+	o.services.Garbage.collect(roots)
 
 # Read protection from an independent LMDB writer, not Python local state.
 # ----------------------------------------------------------------------
@@ -1052,19 +990,6 @@ def verify_peer(identifier, retained):
 
 	assert result.returncode == 0, result.stdout + result.stderr
 
-# Publish the actual ID container that native O iterators will retain.
-# These are fixture operations, not production overrides or new O APIs.
-# ----------------------------------------------------------------------
-def publish_list(node):
-	with o.services.Memory.write():
-		snapshot = publish(SnapshotList(node.__items__))
-		object.__setattr__(node, '__items__', snapshot)
-
-def publish_dict(node):
-	with o.services.Memory.write():
-		snapshot = publish(SnapshotDict(node.__items__))
-		object.__setattr__(node, '__items__', snapshot)
-
 with BirthBatch(), CacheCounts() as counts:
 	pending = o.List([17])
 	identifier = pending.id
@@ -1072,9 +997,6 @@ with BirthBatch(), CacheCounts() as counts:
 	dictionary = o.Dict({'first': o.List([]), 'pending': pending})
 	o.V.gc_retained_list = items
 	o.V.gc_retained_dict = dictionary
-
-	publish_list(items)
-	publish_dict(dictionary)
 
 	list_iterator = iter(items)
 	dict_iterator = dictionary.items()
@@ -1086,16 +1008,13 @@ with BirthBatch(), CacheCounts() as counts:
 	# A stale cache can retain the snapshot even before an iterator starts.
 	# --------------------------------------------------------------
 	stale = dictionary.__items__
-	selection = {identifier}
-	publish(selection)
+	selection = o.Selection(identifier)
 
 	# Replace the current containers and detach the record in storage.
 	# --------------------------------------------------------------
 	with o.services.Memory.write():
 		del items[1]
 		del dictionary['pending']
-		publish_list(items)
-		publish_dict(dictionary)
 
 	del pending
 	assert counts.release(identifier)
@@ -1122,7 +1041,7 @@ with BirthBatch(), CacheCounts() as counts:
 
 	# Native set iteration keeps the membership even after Selection dies.
 	# --------------------------------------------------------------
-	selection_iterator = iter(selection)
+	selection_iterator = selection.ids
 	del selection
 	retire()
 	verify_peer(identifier, True)
@@ -1136,8 +1055,43 @@ with BirthBatch(), CacheCounts() as counts:
 	# --------------------------------------------------------------
 	assert counts.get_count(identifier) == 0
 	assert identifier not in o.services.Cache.entities
-	assert o.services.Memory.has(o.services.Id.get(identifier))
+	assert not o.services.Id.has(identifier)
 	print('Retained snapshot ownership: list, dict, stale snapshot and selection; zero cache count; independent writer observes protection until last release; no eager materialization')
+
+	# An iterator created inside an aborted transaction may escape that scope.
+	# The detached pre-existing ID survives; aborted births must not be retained.
+	# --------------------------------------------------------------
+	old = o.List([])
+	old_id = old.id
+	owner = o.List([])
+	o.V.gc_rollback_owner = owner
+
+	try:
+		with o.services.Memory.write():
+			owner.append(old)
+			born = o.List([])
+			born_id = born.id
+			owner.append(born)
+			escaped = owner.__items__
+			raise RuntimeError('abort snapshot')
+	except RuntimeError as error:
+		assert str(error) == 'abort snapshot'
+
+	assert len(owner) == 0
+	assert not o.services.Memory.has(f'garbage/counts/{born_id}')
+	assert not o.services.Id.has(born_id)
+	assert any(old_id in ids for _, ids in o.services.Memory.items(PREFIX))
+	assert not any(born_id in ids for _, ids in o.services.Memory.items(PREFIX))
+	del old
+	assert counts.release(old_id)
+	retire()
+	verify_peer(old_id, True)
+	assert old_id not in o.services.Cache.entities
+	del escaped
+	retire()
+	verify_peer(old_id, False)
+	assert not o.services.Id.has(old_id)
+	print('Actual rollback snapshot: escaped old ID survives; aborted birth absent; final release reclaims old record')
 
 o.services.Memory.env.close()
 ''')

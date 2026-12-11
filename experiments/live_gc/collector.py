@@ -129,19 +129,19 @@ class Collector:
 								state = generator.gi_frame.f_locals
 								cls   = state['cls']
 
-								roots.update(o.services.Id.hash(f'{cls.__proto__}.{name}') for name in state['names'])
+								roots.update(state['snapshot'])
 							else:
 								refs      = gc.get_referents(generator)
 								iterators = [ref for ref in refs if type(ref) is collections[code]]
 
 								if len(iterators) == 1:
-									snapshots = [ref for ref in gc.get_referents(iterators[0]) if type(ref) in (list, dict)]
+									snapshots = [ref for ref in gc.get_referents(iterators[0]) if isinstance(ref, (list, dict))]
 
 									if len(snapshots) == 1:
 										snapshot = snapshots[0]
 										roots.update(snapshot)
 
-										if type(snapshot) is dict:
+										if isinstance(snapshot, dict):
 											roots.update(snapshot.values())
 									else:
 										roots = None

@@ -11,6 +11,8 @@
 # ==============================================================================
 
 import re
+from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from almasi import o
 
@@ -18,6 +20,17 @@ ROOT_PROTO = 'o.T.V._0'
 
 
 class Garbage(o.Singleton):
+
+	_RETAINED_PREFIX = 'garbage/retained/'  # Durable identity obligations of native snapshots.
+
+	_session   = None  # Unique namespace for this runtime's retained records.
+	_snapshots = None  # Weak ownership of the actual native ID containers.
+
+	class _SnapshotList(list):
+		__slots__ = ('__weakref__',)  # Observe native list lifetime without realizing its values.
+
+	class _SnapshotDict(dict):
+		__slots__ = ('__weakref__',)  # Observe native dict lifetime without realizing its values.
 
 	# ======================================================================
 	# PRIVATE METHODS
@@ -56,6 +69,42 @@ class Garbage(o.Singleton):
 	# PUBLIC METHODS
 	# ======================================================================
 
+	# Protect the actual native snapshot before any consumer can observe its IDs.
+	# ----------------------------------------------------------------------
+	def retain(
+		self,
+		snapshot  # Immutable-by-ownership list, dict or set of persistent IDs.
+	):
+		if isinstance(snapshot, list):
+			result = self._SnapshotList(snapshot)
+			ids    = set(result)
+		elif isinstance(snapshot, dict):
+			result = self._SnapshotDict(snapshot)
+			ids    = set(result) | set(result.values())
+		elif isinstance(snapshot, set):
+			result = snapshot
+			ids    = snapshot
+		else:
+			raise TypeError('Expected a native ID snapshot')
+
+		if ids:
+			with o.services.Memory.write() as memory:
+				if self._session is None:
+					self._session   = self._RETAINED_PREFIX + uuid4().hex + '/'
+					self._snapshots = WeakValueDictionary()
+
+				for identifier in ids:
+					proto = memory.get(f'ids/{identifier}', None)
+
+					if proto is None or not memory.has(proto):
+						raise LookupError(f'Snapshot identity is missing: {identifier}')
+
+				key = self._session + str(id(result))
+				memory.set(key, list(ids), ())
+				self._snapshots[key] = result
+
+		return result
+
 	# Reclaim unreachable instances only within a caller-owned maintenance interval.
 	# Startup supplies no runtime roots; live maintenance must supply all roots.
 	# ----------------------------------------------------------------------
@@ -72,6 +121,14 @@ class Garbage(o.Singleton):
 			root_id = o.services.Id.hash(ROOT_PROTO)
 			pending = list(roots)
 			marked  = set()
+
+			# Retire only dead local snapshots; foreign obligations remain conservative.
+			# --------------------------------------------------------------
+			for key, ids in list(memory.items(self._RETAINED_PREFIX)):
+				if self._session is not None and key.startswith(self._session) and key not in self._snapshots:
+					memory.unset(key, ())
+				else:
+					pending.extend(identifier for identifier in ids if identifier in records)
 
 			if memory.has(ROOT_PROTO):
 				pending.append(root_id)
