@@ -45,7 +45,7 @@ class TestNativeEviction(unittest.TestCase):
 
 			self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
 			for name in ('cache_counts.py', 'birth_batch.py'):
-				shutil.copyfile(os.path.join(os.path.dirname(code), name), os.path.join(directory, name))
+				shutil.copyfile(os.path.join(os.path.dirname(os.path.realpath(__file__)), name), os.path.join(directory, name))
 
 			result = subprocess.run(
 				[sys.executable, '-c', source, directory],
