@@ -1,9 +1,9 @@
-name: O multiprocess write consistency diagnostic
-run-name: 'almasi.o:${{ github.ref_name }}:Multiprocess write consistency'
+name: O consistency boundary diagnostic
+run-name: 'almasi.o:${{ github.ref_name }}:Joint consistency boundaries'
 on:
   push:
     branches: [experiment/multiprocess-write-consistency]
-    paths: ['experiments/multiprocess_write_consistency.py']
+    paths: ['experiments/consistency_boundaries.py']
 permissions:
   contents: read
 concurrency:
@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   diagnostic:
-    name: 'almasi.o:${{ github.ref_name }}:Multiprocess write consistency (Python 3.13)'
+    name: 'almasi.o:${{ github.ref_name }}:Joint consistency boundaries (Python 3.13)'
     runs-on: self-hosted
     timeout-minutes: 8
     steps:
@@ -43,7 +43,7 @@ jobs:
           python -m pip install ./loader -r ./core/requirements.txt -r ./o/requirements.txt
           ln -s "$GITHUB_WORKSPACE/o" "$ALMASI_PATH/almasi.o"
           cp -a core/a.py core/lib core/root core/plugins core/assets core/requirements.txt "$ALMASI_PATH/almasi.a/"
-          python -u o/experiments/multiprocess_write_consistency.py
+          python -u o/experiments/consistency_boundaries.py
       - name: Verify isolated test cleanup
         if: always()
         shell: bash
