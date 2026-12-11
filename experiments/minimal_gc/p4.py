@@ -15,13 +15,14 @@ import tempfile
 import time
 
 from functools import partial
+from threading import Barrier, Thread
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from almasi import o
 
 from p1 import collect, get_records, ignore_edge
-from p2 import get_roots, get_unreachable
+from p2 import get_cache_roots, get_roots, get_unreachable
 from p3 import finish, read, send
 
 
@@ -272,6 +273,88 @@ def verify_normalization(directory):
 	print(f'P5: Cache.invalidate removed cache-only cycles and refreshed stale peer edges without storage writes; held child and old iterator conserved; {len(records)} records, {elapsed:.3f} ms', flush=True)
 
 
+# Freeze both cold acquisitions immediately before the original registration.
+# The registration and all native entity resolution remain unchanged.
+# ----------------------------------------------------------------------
+def wait_register(register, identifier, barrier, entity):
+	if entity.id == identifier:
+		barrier.wait(timeout=TIMEOUT)
+
+	register(entity)
+
+
+# Resolve the same cold identity through the actual public lookup.
+# ----------------------------------------------------------------------
+def acquire(identifier, results, errors):
+	try:
+		results.append(o.services.Entity.get(identifier))
+	except BaseException as error:
+		errors.append(error)
+
+
+# Prove whether the canonical cache covers all live native wrappers.
+# No collection or candidate GC hooks are involved in this experiment.
+# ----------------------------------------------------------------------
+def verify_identity(identifier):
+	getattr(o.T, 'P6Identity')
+	cache = o.services.Cache
+	proto = o.services.Id.get(identifier)
+	assert identifier not in cache.entities
+	assert proto not in cache.entities
+	assert o.services.Memory.has(proto)
+	barrier = Barrier(2)
+	results = []
+	errors = []
+	workers = [Thread(target=acquire, args=(identifier, results, errors)) for _ in range(2)]
+
+	with patch.object(cache, 'register', partial(wait_register, cache.register, identifier, barrier)):
+		for worker in workers:
+			worker.start()
+
+		for worker in workers:
+			worker.join(timeout=TIMEOUT)
+
+	assert not any(worker.is_alive() for worker in workers)
+	assert not errors, errors
+	assert len(results) == 2
+	assert all(entity.id == identifier and entity.value == 91 for entity in results)
+	assert results[0] is not results[1], 'Cold resolution now canonicalizes both acquisitions'
+	assert cache.entities[proto] is cache.entities[identifier]
+	assert any(entity is cache.entities[identifier] for entity in results)
+	loser = next(entity for entity in results if entity is not cache.entities[identifier])
+	results.clear()
+
+	del o.V.p6_node
+	o.services.ObjectChangeQueue.__flush__()
+	o.services.Cache.invalidate({identifier})
+	assert loser.value == 91
+	assert o.services.Memory.has(proto)
+	assert loser is not o.services.Entity.get(identifier)
+	assert not get_cache_roots({identifier})
+	roots = get_roots()
+	assert roots is not None and identifier not in roots
+
+	with o.services.Memory.read() as memory:
+		assert identifier in get_unreachable(get_records(memory), roots)
+
+	print('P6 NEGATIVE master: two concurrent cold acquisitions returned different wrappers; after releasing canonical wrapper, live noncanonical wrapper is invisible to cache census; no collection invoked', flush=True)
+
+
+# Persist an ordinary rooted instance, then reopen with a genuinely cold cache.
+# ----------------------------------------------------------------------
+def verify_cold_identity(directory):
+	producer = start(directory, 'master-identity-create')
+
+	try:
+		report = read(producer)
+		finish(producer)
+		subprocess.run([sys.executable, __file__, directory, 'master-identity-check', str(report['id'])], check=True, timeout=120)
+	finally:
+		if producer.poll() is None:
+			producer.kill()
+			producer.communicate(timeout=TIMEOUT)
+
+
 # Use the genuine startup path for the negative control; replace only Garbage
 # in the isolated candidate, leaving every production source unchanged.
 # ----------------------------------------------------------------------
@@ -285,6 +368,12 @@ def run(directory, mode, arguments):
 		try:
 			if mode == 'master-owner':
 				verify_master_owner()
+			elif mode == 'master-identity-create':
+				Node = o.T.extend('P6Identity', value=int)
+				o.V.p6_node = Node(value=91)
+				print(json.dumps({'id': o.V.p6_node.id}), flush=True)
+			elif mode == 'master-identity-check':
+				verify_identity(int(arguments[0]))
 			else:
 				assert not o.services.Memory.has(arguments[0])
 				print(json.dumps({'deleted': True}), flush=True)
@@ -364,3 +453,6 @@ if __name__ == '__main__':
 
 		with tempfile.TemporaryDirectory(prefix='o_minimal_gc_p4_local_') as directory:
 			subprocess.run([sys.executable, __file__, directory, 'candidate-local'], check=True, timeout=120)
+
+		with tempfile.TemporaryDirectory(prefix='o_minimal_gc_p6_identity_') as directory:
+			verify_cold_identity(directory)
