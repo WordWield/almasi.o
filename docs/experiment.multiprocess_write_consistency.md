@@ -1,0 +1,14 @@
+# Multiprocess write consistency: frozen acceptance
+
+Baseline O: 9379046a1bf77213b82520b473e207f3ba59d73f; Core: 695a5d0ed54c3cee2b89f082b791b51c04b5220e; loader: 42f45c8912ea48e07797378a94b159ad78a4bb11 (Project integration dependency pins).
+No production edits, consumer workaround, or new production entity. Independent processes share a job-owned LMDB. Native public operations, separate read-only LMDB observer; no sleeps to order mutations. Transport disabled for deterministic missing-hint schedule, and enabled with explicit gating of delivery where feasible. Missing-hint mode isolates write correctness, not read freshness; delayed hints must never determine write correctness.
+
+## Frozen obligations
+- A and B warm the same state before A commits; B mutates after A's successful commit with no intervening invalidation. Observe A's durable intermediate state and final durable state, not only B's view. Include direct LMDB transaction read-modify-write control and fresh-state control.
+- Dict: distinct inserts must both survive; List: appends must both survive in commit order. Replacement/deletion/cast paths must be audited. Separate independent object field writes must survive; same-field sequential replacement must leave latest value and exactly correct reference accounting.
+- Reference accounting: two different persistent slots linking the same rooted target must produce count 3 (one original root hand). Removal of those two slots must leave count 1 and no garbage marker. Verify raw counts and garbage membership, and fresh-process collection cannot remove a reachable target.
+- ID allocation: distinct IDs for separately created instances. Inspect tree parent checks, registry/cache, schema, startup, rollback and garbage mechanisms for independent read-modify-write or liveness hazards; clearly distinguish executed from static findings.
+- Candidate law (not implementation approval): every persistence-dependent read for a mutation must reflect the active serialized LMDB write snapshot, including own pending changes; notification arrival is not a precondition. Preserve existing object identity, rollback coherence, and no new read hot-path work. Candidate correctness requires tests, including nested rollback, remote invalidation interleaving and benchmark comparison before production approval.
+- Diagnostic experiment passes only when barriers, intermediate committed observations, raw/fresh observer and negative controls work; report actual values independently of whether defect is found. Missing evidence is not a pass. No production implementation or merge.
+
+Runner: branch-qualified run/job names, one focused Python 3.13 diagnostic, pinned dependencies, isolated job-owned temp paths, unconditional cleanup. No ordinary duplicate CI or benchmark for this diagnostic.
