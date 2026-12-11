@@ -12,7 +12,8 @@ import subprocess
 import sys
 import tempfile
 
-from types import SimpleNamespace
+from functools import partial
+from types     import SimpleNamespace
 from unittest.mock import patch
 
 from almasi import o
@@ -111,7 +112,12 @@ def inspect(mode, wrapper_id, pending_id, holder_id):
 def run(directory, mode, arguments):
 	type(o).__app__ = SimpleNamespace(__lib_path__=directory)
 
-	with patch.object(type(o.services.Garbage), 'initialize', initialize), patch.object(type(o.services.Garbage), 'collect', collect), patch.object(type(o.services.Garbage), 'on_instance_link', ignore_edge), patch.object(type(o.services.Garbage), 'on_instance_unlink', ignore_edge):
+	garbage = o.services.Garbage
+
+	# Singleton binds initialize on the instance at construction time.
+	# Replace only this test entry point, not Singleton's implementation.
+	# --------------------------------------------------------------
+	with patch.object(garbage, 'initialize', partial(initialize, garbage)), patch.object(type(o.services.Garbage), 'collect', collect), patch.object(type(o.services.Garbage), 'on_instance_link', ignore_edge), patch.object(type(o.services.Garbage), 'on_instance_unlink', ignore_edge):
 		o.start(path=os.path.join(directory, 'ontology'))
 
 		try:
