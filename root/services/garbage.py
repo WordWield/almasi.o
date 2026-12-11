@@ -104,7 +104,7 @@ class Garbage(o.Singleton):
 						raise LookupError(f'Snapshot identity is missing: {identifier}')
 
 				if retained:
-					key = self._session + str(id(result))
+					key = self._session + uuid4().hex
 					memory.set(key, retained, ())
 					self._snapshots[key] = result
 

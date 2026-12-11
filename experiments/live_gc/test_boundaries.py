@@ -897,6 +897,11 @@ else:
 	proto = o.services.Id.get(identifier)
 	cache = o.services.Cache.entities
 
+	# Cold instance acquisition is the subject, not loading its runtime type.
+	# --------------------------------------------------------------
+	Node = o.services.Entity.get(proto.rsplit('.', 1)[0])
+
+	assert isinstance(Node, o.TMeta)
 	assert identifier not in cache
 	assert o.services.Memory.has(proto)
 
@@ -932,7 +937,7 @@ else:
 		# --------------------------------------------------------------
 		node = o.services.Entity.get(identifier)
 
-		assert node.value == 81
+		assert type(node) is Node
 		assert cache[identifier] is node
 
 		acquired.set()

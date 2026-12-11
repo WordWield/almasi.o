@@ -49,6 +49,7 @@ class TestProtocol(unittest.TestCase):
 				live  = o.Dict({'value': 7})
 
 				assert len(items) == 1
+				stale_snapshot = items.__items__
 				connection.send(live.id)
 
 				# Cache the old identity without materializing its wrapper.
@@ -69,6 +70,7 @@ class TestProtocol(unittest.TestCase):
 				o.services.Cache.invalidate_all()
 
 				assert o.services.Id.has(stale_id)
+				assert stale_id in stale_snapshot
 				assert len(items) == 0
 				assert live['value'] == 7
 				assert o.services.Entity.get(live.id) is live
@@ -251,8 +253,11 @@ class TestProtocol(unittest.TestCase):
 					self.assertIn(remote_id, removed)
 					self.assertFalse(o.services.Id.has(remote_id))
 					self.assertTrue(cycle_ids <= removed)
-					# The crashed peer's old snapshot remains conservative until exclusive startup.
+					# The crashed peer's outstanding snapshot stays protected until exclusive startup.
 					self.assertTrue(o.services.Id.has(stale_id))
+					self.assertTrue(any(
+						stale_id in ids for _, ids in o.services.Memory.items('garbage/retained/')
+					))
 					self.assertEqual(list(o.V.gc_list), [9])
 					self.assertEqual(live['local'], 3)
 					self.assertEqual(o.V.gc_dict['key'], 11)
