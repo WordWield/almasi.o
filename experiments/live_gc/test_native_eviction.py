@@ -730,7 +730,7 @@ def register_delegated(entity):
 		with o.services.Memory.write() as memory:
 			if entity.id not in o.services.Cache.entities:
 				if memory.has(entity.__proto__):
-					key = f'cache/counts/{entity.id}'
+					key = f'garbage/counts/{entity.id}'
 					memory.set(key, memory.get(key, 0) + 1, ())
 					original_register(entity)
 				else:
@@ -763,7 +763,7 @@ with BirthBatch():
 
 				expected = None if mode == 'uncounted' else 1
 
-				assert all(o.services.Memory.get(f'cache/counts/{node.id}', None) == expected for node in nodes)
+				assert all(o.services.Memory.get(f'garbage/counts/{node.id}', None) == expected for node in nodes)
 				assert all(o.services.Cache.entities[node.id] is o.services.Cache.entities[node.__proto__] is node for node in nodes)
 
 				before = o.services.Memory.env.info()['last_txnid']
@@ -772,7 +772,7 @@ with BirthBatch():
 					o.services.Cache.register(node)
 
 				assert o.services.Memory.env.info()['last_txnid'] == before
-				assert all(o.services.Memory.get(f'cache/counts/{node.id}', None) == expected for node in nodes)
+				assert all(o.services.Memory.get(f'garbage/counts/{node.id}', None) == expected for node in nodes)
 
 				del node
 				del nodes
@@ -844,7 +844,7 @@ class OwnershipWrite:
 
 				for identifier, proto in self.acquisitions:
 					if self.parent.get(proto.encode('utf-8')) is not None:
-						key = f'cache/counts/{identifier}'.encode('utf-8')
+						key = f'garbage/counts/{identifier}'.encode('utf-8')
 						raw = self.parent.get(key)
 						count = o.services.Memory.from_bytes(raw) if raw is not None else 0
 						self.parent.put(key, o.services.Memory.to_bytes(count + 1))
@@ -949,6 +949,195 @@ with BirthBatch(), CacheCounts() as counts:
 		assert o.services.Memory.env.info()['last_txnid'] == before + 1
 
 		print('Actual O ownership: rollback restores List values and canonical wrapper, conserves old count, discards aborted birth; one commit')
+
+o.services.Memory.env.close()
+''')
+
+
+	# Preserve lazy ID snapshots without turning them into cached objects.
+	# ----------------------------------------------------------------------
+	def test_retained_snapshot_lifetime(self):
+		self._run('''
+import os
+import subprocess
+import sys
+import uuid
+import weakref
+
+from types import SimpleNamespace
+
+from almasi import o
+from birth_batch import BirthBatch
+from cache_counts import CacheCounts
+
+PREFIX = 'garbage/retained/'
+SESSION = PREFIX + uuid.uuid4().hex + '/'
+PEER = """
+import sys
+import lmdb
+import msgpack
+
+directory, identifier, expected = sys.argv[1:]
+identifier = int(identifier)
+
+with lmdb.open(directory, sync=False) as env:
+	with env.begin(write=True) as writer:
+		count = writer.get(f'garbage/counts/{identifier}'.encode())
+		assert count is not None and msgpack.unpackb(count) == 0
+		roots = set()
+
+		with writer.cursor() as cursor:
+			if cursor.set_range(b'garbage/retained/'):
+				for key, value in cursor:
+					if not key.startswith(b'garbage/retained/'):
+						break
+
+					roots.update(msgpack.unpackb(value))
+
+		assert (identifier in roots) == (expected == 'retained')
+"""
+
+# Native containers with weak-reference support retain normal iteration.
+# They contain IDs only, not O wrappers or duplicated materialized values.
+# ----------------------------------------------------------------------
+class SnapshotList(list):
+	__slots__ = ('__weakref__',)
+
+class SnapshotDict(dict):
+	__slots__ = ('__weakref__',)
+
+
+directory = sys.argv[1]
+store     = os.path.join(directory, 'ontology')
+type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+o.start(path=store)
+
+snapshots = weakref.WeakValueDictionary()
+
+# Register one row per native ID snapshot, in the publication writer.
+# ----------------------------------------------------------------------
+def publish(snapshot):
+	if isinstance(snapshot, dict):
+		identifiers = set(snapshot) | set(snapshot.values())
+	else:
+		identifiers = set(snapshot)
+
+	if identifiers:
+		key = SESSION + str(id(snapshot))
+
+		with o.services.Memory.write() as memory:
+			memory.set(key, list(identifiers), ())
+			snapshots[key] = snapshot
+
+	return snapshot
+
+# Retire only dead snapshots belonging to this process, under the writer.
+# A dead owner process leaves conservative rows until exclusive startup.
+# ----------------------------------------------------------------------
+def retire():
+	with o.services.Memory.write() as memory:
+		for key in list(memory.keys(SESSION)):
+			if key not in snapshots:
+				memory.unset(key, ())
+
+# Read protection from an independent LMDB writer, not Python local state.
+# ----------------------------------------------------------------------
+def verify_peer(identifier, retained):
+	result = subprocess.run(
+		[sys.executable, '-c', PEER, store, str(identifier), 'retained' if retained else 'released'],
+		capture_output = True,
+		text           = True,
+		timeout        = 15,
+	)
+
+	assert result.returncode == 0, result.stdout + result.stderr
+
+# Publish the actual ID container that native O iterators will retain.
+# These are fixture operations, not production overrides or new O APIs.
+# ----------------------------------------------------------------------
+def publish_list(node):
+	with o.services.Memory.write():
+		snapshot = publish(SnapshotList(node.__items__))
+		object.__setattr__(node, '__items__', snapshot)
+
+def publish_dict(node):
+	with o.services.Memory.write():
+		snapshot = publish(SnapshotDict(node.__items__))
+		object.__setattr__(node, '__items__', snapshot)
+
+with BirthBatch(), CacheCounts() as counts:
+	pending = o.List([17])
+	identifier = pending.id
+	items = o.List([o.List([]), pending])
+	dictionary = o.Dict({'first': o.List([]), 'pending': pending})
+	o.V.gc_retained_list = items
+	o.V.gc_retained_dict = dictionary
+
+	publish_list(items)
+	publish_dict(dictionary)
+
+	list_iterator = iter(items)
+	dict_iterator = dictionary.items()
+	assert len(next(list_iterator)) == 0
+	key, first = next(dict_iterator)
+	assert key == 'first' and len(first) == 0
+	del key, first
+
+	# A stale cache can retain the snapshot even before an iterator starts.
+	# --------------------------------------------------------------
+	stale = dictionary.__items__
+	selection = {identifier}
+	publish(selection)
+
+	# Replace the current containers and detach the record in storage.
+	# --------------------------------------------------------------
+	with o.services.Memory.write():
+		del items[1]
+		del dictionary['pending']
+		publish_list(items)
+		publish_dict(dictionary)
+
+	del pending
+	assert counts.release(identifier)
+	assert counts.get_count(identifier) == 0
+	assert identifier not in o.services.Cache.entities
+
+	retire()
+	verify_peer(identifier, True)
+	assert identifier not in o.services.Cache.entities
+
+	# Closing one of several owners cannot release their shared identity.
+	# --------------------------------------------------------------
+	list_iterator.close()
+	retire()
+	verify_peer(identifier, True)
+
+	dict_iterator.close()
+	retire()
+	verify_peer(identifier, True)
+
+	del stale
+	retire()
+	verify_peer(identifier, True)
+
+	# Native set iteration keeps the membership even after Selection dies.
+	# --------------------------------------------------------------
+	selection_iterator = iter(selection)
+	del selection
+	retire()
+	verify_peer(identifier, True)
+	assert next(selection_iterator) == identifier
+	del selection_iterator
+
+	retire()
+	verify_peer(identifier, False)
+
+	# The records can be removed only after the last outstanding ID owner.
+	# --------------------------------------------------------------
+	assert counts.get_count(identifier) == 0
+	assert identifier not in o.services.Cache.entities
+	assert o.services.Memory.has(o.services.Id.get(identifier))
+	print('Retained snapshot ownership: list, dict, stale snapshot and selection; zero cache count; independent writer observes protection until last release; no eager materialization')
 
 o.services.Memory.env.close()
 ''')

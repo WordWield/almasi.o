@@ -24,9 +24,9 @@ import lmdb
 class TestTransactionOwnership(unittest.TestCase):
 
 	_RECORD       = b'record/existing'          # Committed record retained on abort.
-	_COUNT        = b'cache/counts/existing'    # Membership of the existing record.
+	_COUNT        = b'garbage/counts/existing'    # Membership of the existing record.
 	_BORN         = b'record/born'              # Record which must vanish on abort.
-	_BORN_COUNT   = b'cache/counts/born'        # Membership which vanishes with birth.
+	_BORN_COUNT   = b'garbage/counts/born'        # Membership which vanishes with birth.
 	_ORIGINAL     = b'original'                 # Committed application value.
 	_CHANGED      = b'changed'                  # Uncommitted application value.
 	_ZERO         = b'0'                        # No registered membership.
@@ -46,9 +46,9 @@ with lmdb.open(sys.argv[1], sync=False) as env:
 
 	with env.begin(write=True) as writer:
 		assert writer.get(b'record/existing') == b'original'
-		assert writer.get(b'cache/counts/existing') == b'1'
+		assert writer.get(b'garbage/counts/existing') == b'1'
 		assert writer.get(b'record/born') is None
-		assert writer.get(b'cache/counts/born') is None
+		assert writer.get(b'garbage/counts/born') is None
 		print('protected', flush=True)
 '''  # Independent writer simulates the deletion decision after rollback.
 

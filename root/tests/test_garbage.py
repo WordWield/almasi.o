@@ -70,7 +70,8 @@ if mode == 'create':
 	# Legacy GC metadata is not part of the persistent graph.
 	# --------------------------------------------------------------
 	o.services.Memory.set('garbage/legacy', 1, ())
-	o.services.Memory.set('cache/counts/123', 2, ())
+	o.services.Memory.set('garbage/counts/123', 2, ())
+	o.services.Memory.set('garbage/retained/old-session/1', [123], ())
 
 	with open(os.path.join(directory, 'ids.json'), 'w', encoding='utf-8') as stream:
 		json.dump({'kept': kept.id, 'key': key_id, 'lost': lost}, stream)
@@ -84,7 +85,6 @@ else:
 	assert o.services.Id.has(ids['key'])
 	assert not any(o.services.Id.has(identifier) for identifier in ids['lost'])
 	assert not any(o.services.Memory.keys('garbage/'))
-	assert not any(o.services.Memory.keys('cache/counts/'))
 
 	if o.TREE_MODE:
 		assert o.V.gc_items[0].parent is o.V.gc_items

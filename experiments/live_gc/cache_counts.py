@@ -18,7 +18,7 @@ from native_eviction import evict
 
 class CacheCounts:
 
-	_PREFIX = 'cache/counts/'  # Independent runtime metadata in the same LMDB.
+	_PREFIX = 'garbage/counts/'  # Independent runtime metadata in the same LMDB.
 
 	_cache    = None  # Existing O registry owner.
 	_register = None  # Original registration operation for classes.
