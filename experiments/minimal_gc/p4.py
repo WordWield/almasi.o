@@ -21,8 +21,8 @@ from unittest.mock import patch
 
 from almasi import o
 
-from p1 import collect, delete_records, find_unreachable, get_records, get_edges, ignore_edge
-from p2 import get_cache_roots, get_roots, get_unreachable
+from p1 import ROOT, delete_records, find_unreachable, get_records, get_edges, ignore_edge
+from p2 import get_cache_roots, get_roots, get_snapshot_roots, get_unreachable
 from p3 import finish, read, send
 
 
@@ -30,33 +30,18 @@ MEMBERSHIP = None
 TIMEOUT    = 60
 
 
-# Use the existing ontology directory as the admission gate, not a new file.
+# Keep lifetime ownership in the existing data file and use one sweep.
 # ----------------------------------------------------------------------
 def initialize(self):
 	global MEMBERSHIP
 
-	path = o.services.Memory.path
-	gate = os.open(path, os.O_RDONLY)
-	MEMBERSHIP = os.open(os.path.join(path, 'data.mdb'), os.O_RDONLY)
-
-	try:
-		fcntl.flock(gate, fcntl.LOCK_EX)
-
-		try:
-			fcntl.flock(MEMBERSHIP, fcntl.LOCK_EX | fcntl.LOCK_NB)
-		except BlockingIOError:
-			fcntl.flock(MEMBERSHIP, fcntl.LOCK_SH)
-		else:
-			collect(self)
-			fcntl.flock(MEMBERSHIP, fcntl.LOCK_SH)
-	finally:
-		os.close(gate)
+	MEMBERSHIP = os.open(os.path.join(o.services.Memory.path, 'data.mdb'), os.O_RDONLY)
+	sweep(startup=True)
 
 
-# Collect only at a test-owned closed local checkpoint, with no foreign peers.
-# Cache.unregister already retains removed aliases through Memory rollback.
+# Startup and closed local maintenance differ only in their runtime roots.
 # ----------------------------------------------------------------------
-def sweep(abort=False):
+def sweep(abort=False, startup=False):
 	memory = o.services.Memory
 	gate   = os.open(memory.path, os.O_RDONLY)
 	result = None
@@ -67,20 +52,29 @@ def sweep(abort=False):
 		try:
 			fcntl.flock(MEMBERSHIP, fcntl.LOCK_EX | fcntl.LOCK_NB)
 		except BlockingIOError:
-			# Conversion failure can release the old shared lock. Restore it
-			# while the admission gate is still closed.
-			# --------------------------------------------------------------
 			fcntl.flock(MEMBERSHIP, fcntl.LOCK_SH)
 		else:
 			try:
-				o.services.ObjectChangeQueue.__flush__()
-				roots = get_roots()
+				if not startup:
+					o.services.ObjectChangeQueue.__flush__()
 
-				if roots is not None:
-					with memory.write() as batch:
-						records = get_records(batch)
-						result  = find_unreachable(batch, records, roots)
+				with memory.write() as batch:
+					records = get_records(batch)
+					roots   = set()
+
+					if not startup:
+						o.services.Cache.invalidate(records.keys())
+						identities = set(records)
+						snapshots  = get_snapshot_roots(identities)
+						roots      = None if snapshots is None else snapshots | get_cache_roots(identities)
+
+					if roots is not None:
+						assert batch.has(ROOT) or not records
+						result = find_unreachable(batch, records, roots)
 						delete_records(batch, records, result)
+
+						if startup:
+							batch.unset_all('garbage/', ())
 
 						if abort:
 							raise RuntimeError('P4 injected rollback')
@@ -395,6 +389,95 @@ def verify_tree():
 	print('P7: one native mark/sweep; tree parent navigation and inherited Auth preserved until final release; dead mappings, reverse edges and policies removed', flush=True)
 
 
+# Build a legacy ontology entirely through unchanged O and Auth APIs.
+# ----------------------------------------------------------------------
+def create_legacy():
+	kept = o.List([o.T()])
+	o.V.p8_kept = kept
+	o.services.Auth.set(kept, 8, 'r')
+
+	old = o.T()
+	o.V.p8_old = old
+	o.services.Auth.set(old, 7, 'rw')
+	del o.V.p8_old
+
+	never = o.T()
+	o.services.Auth.set(never, 7, 'w')
+
+	print(json.dumps({
+		'kept'  : kept.id,
+		'child' : kept[0].id,
+		'old'   : old.id,
+		'proto' : old.__proto__,
+		'never' : never.id,
+	}), flush=True)
+
+
+# Preserve the exact old startup behavior as an independent migration oracle.
+# ----------------------------------------------------------------------
+def inspect_legacy(manifest):
+	memory = o.services.Memory
+	old = manifest['old']
+	assert not memory.has(manifest['proto'])
+	assert o.services.Id.has(old)
+	assert old in o.V.__auth__
+	assert o.services.Entity.exists(manifest['never'])
+	assert o.V.p8_kept.id == manifest['kept']
+	assert o.services.Auth.can(8, o.V.p8_kept[0], 'r')
+	print(json.dumps({'legacy': True}), flush=True)
+
+
+# A unified collector removes stale metadata and never-rooted survivors.
+# ----------------------------------------------------------------------
+def verify_migration(manifest):
+	kept = o.V.p8_kept
+
+	assert kept.id == manifest['kept']
+	assert kept[0].id == manifest['child']
+	assert kept[0].parent is kept
+	assert o.services.Auth.can(8, kept[0], 'r')
+
+	for identifier in (manifest['old'], manifest['never']):
+		assert not o.services.Id.has(identifier)
+		assert identifier not in o.V.__auth__
+		assert not o.services.Memory.has(f'tree/parents/{identifier}')
+
+	assert not o.services.Memory.has(manifest['proto'])
+	assert not list(o.services.Memory.keys('garbage/'))
+	assert sweep() == set()
+	print(json.dumps({'migrated': True}), flush=True)
+
+
+# Reopen the native legacy store twice through the same candidate.
+# ----------------------------------------------------------------------
+def verify_legacy(directory):
+	producer = start(directory, 'master-legacy-create')
+
+	try:
+		manifest = read(producer)
+		finish(producer)
+	finally:
+		if producer.poll() is None:
+			producer.kill()
+			producer.communicate(timeout=TIMEOUT)
+
+	encoded = json.dumps(manifest)
+
+	for mode in ('master-legacy-check', 'candidate-legacy', 'candidate-legacy'):
+		peer = start(directory, mode, encoded)
+
+		try:
+			report = read(peer)
+			finish(peer)
+			assert report == ({'legacy': True} if mode.startswith('master') else {'migrated': True})
+		finally:
+			if peer.poll() is None:
+				peer.kill()
+				peer.communicate(timeout=TIMEOUT)
+
+	print('P8: unified startup/live sweep migrated actual legacy stale IDs and Auth policies, reclaimed never-rooted instance and repeated restart was idempotent', flush=True)
+
+
 # Use the genuine startup path for the negative control; replace only Garbage
 # in the isolated candidate, leaving every production source unchanged.
 # ----------------------------------------------------------------------
@@ -403,10 +486,14 @@ def run(directory, mode, arguments):
 	path = os.path.join(directory, 'ontology')
 
 	if mode.startswith('master'):
-		o.start(path=path)
+		o.start(path=path, tree_mode=True if mode == 'master-legacy-create' else None)
 
 		try:
-			if mode == 'master-owner':
+			if mode == 'master-legacy-create':
+				create_legacy()
+			elif mode == 'master-legacy-check':
+				inspect_legacy(json.loads(arguments[0]))
+			elif mode == 'master-owner':
 				verify_master_owner()
 			elif mode == 'master-identity-create':
 				Node = o.T.extend('P6Identity', value=int)
@@ -426,7 +513,9 @@ def run(directory, mode, arguments):
 			o.start(path=path, tree_mode=True if mode == 'candidate-tree' else None)
 
 			try:
-				if mode == 'candidate-tree':
+				if mode == 'candidate-legacy':
+					verify_migration(json.loads(arguments[0]))
+				elif mode == 'candidate-tree':
 					verify_tree()
 				elif mode == 'candidate-peer':
 					print(json.dumps({'ready': True}), flush=True)
@@ -501,3 +590,6 @@ if __name__ == '__main__':
 
 		with tempfile.TemporaryDirectory(prefix='o_minimal_gc_p7_tree_') as directory:
 			subprocess.run([sys.executable, __file__, directory, 'candidate-tree'], check=True, timeout=120)
+
+		with tempfile.TemporaryDirectory(prefix='o_minimal_gc_p8_legacy_') as directory:
+			verify_legacy(directory)
