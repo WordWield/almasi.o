@@ -22,6 +22,7 @@ ROOT_PROTO = 'o.T.V._0'
 class Garbage(o.Singleton):
 
 	_RETAINED_PREFIX = 'garbage/retained/'  # Durable identity obligations of native snapshots.
+	_COUNT_PREFIX    = 'garbage/counts/'    # Materialized instance memberships in all runtimes.
 
 	_session   = None  # Unique namespace for this runtime's retained records.
 	_snapshots = None  # Weak ownership of the actual native ID containers.
@@ -127,6 +128,12 @@ class Garbage(o.Singleton):
 			pending = list(roots)
 			marked  = set()
 
+			for key, count in memory.items(self._COUNT_PREFIX):
+				identifier = int(key[len(self._COUNT_PREFIX):])
+
+				if count > 0 and identifier in records:
+					pending.append(identifier)
+
 			# Retire only dead local snapshots; foreign obligations remain conservative.
 			# --------------------------------------------------------------
 			for key, ids in list(memory.items(self._RETAINED_PREFIX)):
@@ -165,6 +172,7 @@ class Garbage(o.Singleton):
 				memory.unset(proto, (identifier, class_id))
 				memory.unset_all(f'{proto}.', identifier)
 				o.services.Id.unset(identifier)
+				memory.unset(f'{self._COUNT_PREFIX}{identifier}', ())
 
 				if o.TREE_MODE:
 					memory.unset(f'tree/parents/{identifier}', identifier)

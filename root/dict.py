@@ -94,8 +94,9 @@ class Dict(o.T):
 		o.Timer.start('o.Dict.__getitem__')
 
 		value    = UNDEFINED
+		items    = self.__items__
 		key_id   = self._item_key_id(key)
-		value_id = self.__items__.get(key_id, UNDEFINED)
+		value_id = items.get(key_id, UNDEFINED)
 
 		if value_id is not UNDEFINED:
 			value = o.services.Entity.value(value_id)

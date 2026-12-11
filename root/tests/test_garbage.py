@@ -79,7 +79,11 @@ else:
 	with open(os.path.join(directory, 'ids.json'), encoding='utf-8') as stream:
 		ids = json.load(stream)
 
-	assert not any(o.services.Memory.keys('garbage/'))
+	assert not o.services.Memory.has('garbage/legacy')
+	assert not o.services.Memory.has('garbage/counts/123')
+	assert not o.services.Memory.has('garbage/retained/old-session/1')
+	assert not any(o.services.Memory.has(f'garbage/counts/{identifier}') for identifier in ids['lost'])
+	assert o.services.Memory.get(f'garbage/counts/{o.V.id}') == 1
 	assert o.V.gc_items[0].id == ids['kept']
 	assert o.V.gc_items[0]['value'] == 7
 	assert o.V.gc_dict['key'] == 11

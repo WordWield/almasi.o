@@ -250,8 +250,10 @@ class TestProtocol(unittest.TestCase):
 
 					removed = Collector.collect(Collector.compact())
 
-					self.assertIn(remote_id, removed)
-					self.assertFalse(o.services.Id.has(remote_id))
+					# A killed process leaves conservative positive membership until exclusive startup.
+					self.assertNotIn(remote_id, removed)
+					self.assertTrue(o.services.Memory.get(f'garbage/counts/{remote_id}') > 0)
+					self.assertTrue(o.services.Id.has(remote_id))
 					self.assertTrue(cycle_ids <= removed)
 					# The crashed peer's outstanding snapshot stays protected until exclusive startup.
 					self.assertTrue(o.services.Id.has(stale_id))

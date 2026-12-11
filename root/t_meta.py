@@ -121,13 +121,17 @@ class TMeta(type(o.TReloadableModule)):
 	# Call type
 	# ----------------------------------------------------------------------
 	def __call__(cls, __value__=UNDEFINED, **kwargs):
-		self = cls.__new__(cls, __value__, **kwargs)
+		if isinstance(__value__, o.T) and (cls is o.T or isinstance(__value__, cls)):
+			self = cls.__new__(cls, __value__, **kwargs)
+		else:
+			with o.services.Memory.write():
+				self = cls.__new__(cls, __value__, **kwargs)
 
-		if self is not __value__:
-			if __value__ is UNDEFINED:
-				self.__init__(**kwargs)
-			else:
-				self.__init__(__value__)
+				if self is not __value__:
+					if __value__ is UNDEFINED:
+						self.__init__(**kwargs)
+					else:
+						self.__init__(__value__)
 
 		return self
 
@@ -561,8 +565,13 @@ class TMeta(type(o.TReloadableModule)):
 			return entity
 
 		if o.TMeta.is_instance_version(name):
-			if entity is None and o.services.Memory.has(proto):
-				entity = cls.__read__(name)
+			if entity is None:
+				with o.services.Memory.write() as memory:
+					entity = o.services.Cache.entities.get(entity_id)
+
+					if entity is None and memory.has(proto):
+						entity = cls.__read__(name)
+
 			if entity is None:
 				raise AttributeError(f'Instance `{name}` is not found on `{cls.__proto__}`')
 			return entity

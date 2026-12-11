@@ -22,6 +22,19 @@ from almasi import o
 
 class Collector:
 
+	# Retire memberships released by a historical experimental compaction.
+	# ----------------------------------------------------------------------
+	@staticmethod
+	def _release_counts(identifiers):
+		if identifiers:
+			with o.services.Memory.write() as memory:
+				for identifier in identifiers:
+					key   = f'garbage/counts/{identifier}'
+					count = memory.get(key, 0)
+
+					assert count > 0
+					memory.set(key, count - 1, ())
+
 	# ======================================================================
 	# PUBLIC METHODS
 	# ======================================================================
@@ -49,10 +62,13 @@ class Collector:
 			if entity is not None:
 				entities[key] = entity
 
-		return {
+		roots = {
 			key for key, entity in entities.items()
 			if type(key) is int and not isinstance(entity, type)
 		}
+		Collector._release_counts({key for key in references if type(key) is int} - roots)
+
+		return roots
 
 	# Release only proven cache-exclusive wrappers without evacuating live aliases.
 	# Requires quiescent, GIL-enabled CPython without asynchronous reentry,
@@ -66,7 +82,8 @@ class Collector:
 		# --------------------------------------------------------------
 		gc.collect()
 
-		enabled = gc.isenabled()
+		enabled  = gc.isenabled()
+		released = []
 		gc.disable()
 
 		try:
@@ -89,11 +106,14 @@ class Collector:
 								if sys.getrefcount(entity) == 4:
 									del entities[identifier]
 									del entities[proto]
+									released.append(identifier)
 
 					del entity
 		finally:
 			if enabled:
 				gc.enable()
+
+		Collector._release_counts(released)
 
 		return {
 			key for key, entity in entities.items()

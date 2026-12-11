@@ -74,7 +74,7 @@ from threading import Event, Thread
 from types import SimpleNamespace
 
 from almasi import a, o
-from native_eviction import evict
+from cache_counts import CacheCounts
 
 
 # Acquire the existing canonical wrapper and hold it across eviction.
@@ -103,7 +103,12 @@ type(o).__app__ = SimpleNamespace(__lib_path__=sys.argv[1])
 o.start()
 
 cache = o.services.Cache.entities
-node  = o.List([81])
+
+def evict(cache, identifier, proto):
+	with CacheCounts() as counts:
+		return counts.release(identifier) == [identifier]
+
+node = o.List([81])
 
 identifier = node.id
 proto      = node.__proto__
@@ -364,6 +369,7 @@ with CacheCounts() as counts:
 		assert counts.release(identifier)
 		assert counts.get_count(identifier) == 1
 		assert not counts.release(identifier)
+		assert identifier not in o.services.Garbage.collect(set())
 		assert o.services.Memory.has(proto)
 
 		# A dead peer leaves a conservative positive count, not an unsafe zero.
@@ -403,7 +409,7 @@ directory = sys.argv[1]
 type(o).__app__ = SimpleNamespace(__lib_path__=directory)
 o.start(path=os.path.join(directory, 'ontology'))
 
-with BirthBatch(), CacheCounts() as counts:
+with CacheCounts() as counts:
 	# Count registration and construction share one actual LMDB commit.
 	# --------------------------------------------------------------
 	before = o.services.Memory.env.info()['last_txnid']
@@ -434,9 +440,8 @@ with BirthBatch(), CacheCounts() as counts:
 	assert counts.get_count(born_id) is None
 	assert born_id not in o.services.Cache.entities
 
-	# An existing record can instead be materialized inside an aborted
-	# transaction; the cache addition survives while its count rolls back.
-	# This is a deliberately negative witness, not permitted live GC.
+	# An existing record materialized during an aborted transaction retains
+	# its canonical membership and count; the application write rolls back.
 	# --------------------------------------------------------------
 	del node
 	assert counts.release(id)
@@ -450,7 +455,7 @@ with BirthBatch(), CacheCounts() as counts:
 	except RuntimeError as error:
 		assert str(error) == 'abort acquisition'
 
-	assert counts.get_count(id) == 0
+	assert counts.get_count(id) == 1
 	assert o.services.Cache.entities[id] is node
 	assert o.services.Memory.has(proto)
 	assert node[0] == 81
@@ -500,7 +505,7 @@ o.Timer.enabled = False
 
 samples = {mode: {'cold': [], 'release': []} for mode in ('individual', 'batch')}
 
-with BirthBatch(), CacheCounts() as counts:
+with CacheCounts() as counts:
 	for round_index in range(ROUNDS):
 		modes = tuple(samples)
 		order = modes if round_index % 2 == 0 else tuple(reversed(modes))
@@ -691,7 +696,7 @@ def has_cursor(memory, key):
 samples = {'cursor': [], 'get': []}
 births  = {'uncounted': [], 'delegated': [], 'counted': []}
 
-with BirthBatch(), CacheCounts() as counts:
+with CacheCounts() as counts:
 	with o.services.Memory.write() as memory:
 		nodes = [o.List([]) for _ in range(SIZE)]
 		memory.set('experiment/null', None, ())
@@ -723,6 +728,13 @@ with BirthBatch(), CacheCounts() as counts:
 # ----------------------------------------------------------------------
 original_register = o.services.Cache.register
 
+def register_uncounted(entity):
+	if isinstance(entity, type):
+		original_register(entity)
+	elif entity.id not in o.services.Cache.entities:
+		o.services.Cache.entities[entity.id] = entity
+		o.services.Cache.entities[entity.__proto__] = entity
+
 def register_delegated(entity):
 	if isinstance(entity, type) or entity.id in o.services.Cache.entities:
 		original_register(entity)
@@ -732,7 +744,7 @@ def register_delegated(entity):
 				if memory.has(entity.__proto__):
 					key = f'garbage/counts/{entity.id}'
 					memory.set(key, memory.get(key, 0) + 1, ())
-					original_register(entity)
+					register_uncounted(entity)
 				else:
 					raise LookupError(f'Instance missing during registration: {entity.id}')
 
@@ -745,11 +757,11 @@ with BirthBatch():
 
 		for mode in order:
 			if mode == 'counted':
-				scope = CacheCounts()
+				scope = nullcontext()
 			elif mode == 'delegated':
 				scope = patch.object(type(o.services.Cache), 'register', staticmethod(register_delegated))
 			else:
-				scope = nullcontext()
+				scope = patch.object(type(o.services.Cache), 'register', staticmethod(register_uncounted))
 
 			with scope:
 				before  = o.services.Memory.env.info()['last_txnid']
@@ -790,7 +802,7 @@ with BirthBatch():
 		stats = pstats.Stats(profile)
 
 		for (filename, line, name), (primitive, calls, self_time, total, callers) in stats.stats.items():
-			if (filename.endswith('cache_counts.py') and name == 'register') or (
+			if (filename.endswith('cache.py') and name == 'register') or (
 				filename.endswith('memory.py') and name in ('has', 'get', 'set', '__enter__', '__exit__', '_notify')
 			) or 'lmdb.Transaction' in name:
 				print(f'Registration profile: {name}: {calls} calls, self {self_time * 1e6 / SIZE:.3f}, inclusive {total * 1e6 / SIZE:.3f} us/birth')
@@ -813,109 +825,104 @@ o.services.Memory.env.close()
 	def test_ownership_survives_actual_rollback(self):
 		self._run('''
 import os
-import subprocess
 import sys
 
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from almasi import o
-from birth_batch import BirthBatch
 from cache_counts import CacheCounts
 
 directory = sys.argv[1]
 type(o).__app__ = SimpleNamespace(__lib_path__=directory)
 o.start(path=os.path.join(directory, 'ontology'))
 
-# Exercise the actual parent/child runtime and add experimental count repair
-# at its existing rollback boundary; the production count path is not enabled.
-# ----------------------------------------------------------------------
-batch_type   = type(o.services.Memory.write())
-restore      = batch_type._restore_retained
-acquisitions = []
+with CacheCounts() as counts:
+	with o.services.Memory.write():
+		node = o.List([81])
 
-def restore_owned(batch, rows):
-	restore(batch, rows)
+	identifier = node.id
+	proto      = node.__proto__
+	assert counts.get_count(identifier) == 1
 
-	for identifier, proto in acquisitions:
-		if batch.has(proto):
-			key = f'garbage/counts/{identifier}'
-			batch.set(key, batch.get(key, 0) + 1, ())
+	del node
+	assert counts.release(identifier)
+	assert counts.get_count(identifier) == 0
 
-	acquisitions.clear()
+	before = o.services.Memory.env.info()['last_txnid']
 
-def register_owned(entity):
-	if isinstance(entity, type):
-		register(entity)
-	else:
+	try:
 		with o.services.Memory.write():
-			new = entity.id not in o.services.Cache.entities
-			register(entity)
+			node = o.services.Entity.get(identifier)
+			assert counts.get_count(identifier) == 1
 
-			if new and o.services.Cache.entities.get(entity.id) is entity:
-				acquisitions.append((entity.id, entity.__proto__))
+			node.append(17)
+			born    = o.List([])
+			born_id = born.id
+			born_proto = born.__proto__
 
+			assert counts.get_count(born_id) == 1
+			raise RuntimeError('abort actual O write')
+	except RuntimeError as error:
+		assert str(error) == 'abort actual O write'
 
-with BirthBatch(), CacheCounts() as counts:
-	register = counts.register
+	assert o.services.Memory.env.info()['last_txnid'] == before + 1
+	assert counts.get_count(identifier) == 1
+	assert o.services.Entity.get(identifier) is node
+	assert list(node) == [81]
+	assert counts.get_count(born_id) is None
+	assert not o.services.Memory.has(born_proto)
+	assert born_id not in o.services.Cache.entities
 
+	# Existing birth, release and re-acquisition remain single commits.
+	# --------------------------------------------------------------
+	del node
 
-	with patch.object(batch_type, '_restore_retained', restore_owned), patch.object(
-		type(o.services.Cache), 'register', staticmethod(register_owned)
-	):
+	before = o.services.Memory.env.info()['last_txnid']
+	assert counts.release(identifier)
+	assert counts.get_count(identifier) == 0
+	assert o.services.Memory.env.info()['last_txnid'] == before + 1
+
+	before = o.services.Memory.env.info()['last_txnid']
+	node = o.services.Entity.get(identifier)
+	assert counts.get_count(identifier) == 1
+	assert o.services.Entity.get(identifier) is node
+	assert o.services.Memory.env.info()['last_txnid'] == before + 1
+
+	try:
 		with o.services.Memory.write():
-			node = o.List([81])
+			node.drop()
+			assert counts.get_count(identifier) == 0
+			raise RuntimeError('abort drop')
+	except RuntimeError as error:
+		assert str(error) == 'abort drop'
 
-		identifier = node.id
-		proto      = node.__proto__
-		assert counts.get_count(identifier) == 1
+	assert o.services.Entity.get(identifier) is node
+	assert counts.get_count(identifier) == 1
 
-		del node
-		assert counts.release(identifier)
-		assert counts.get_count(identifier) == 0
+	# A zero net change in the aborted child still acquired a live wrapper.
+	# --------------------------------------------------------------
+	del node
+	assert counts.release(identifier)
+	try:
+		with o.services.Memory.write():
+			node = o.services.Entity.get(identifier)
+			assert counts.get_count(identifier) == 1
+			node.drop()
+			assert counts.get_count(identifier) == 0
+			raise RuntimeError('abort acquire and drop')
+	except RuntimeError as error:
+		assert str(error) == 'abort acquire and drop'
 
-		acquisitions.clear()
-		before = o.services.Memory.env.info()['last_txnid']
+	assert o.services.Entity.get(identifier) is node
+	assert counts.get_count(identifier) == 1
+	assert list(node) == [81]
 
-		try:
-			with o.services.Memory.write():
-				node = o.services.Entity.get(identifier)
-				assert counts.get_count(identifier) == 1
+	node.drop()
+	assert counts.get_count(identifier) == 0
+	assert identifier not in o.services.Cache.entities
+	assert not o.services.Memory.has(proto)
 
-				node.append(17)
-				born    = o.List([])
-				born_id = born.id
-				born_proto = born.__proto__
-
-				assert counts.get_count(born_id) == 1
-				raise RuntimeError('abort actual O write')
-		except RuntimeError as error:
-			assert str(error) == 'abort actual O write'
-
-		assert o.services.Memory.env.info()['last_txnid'] == before + 1
-		assert counts.get_count(identifier) == 1
-		assert o.services.Entity.get(identifier) is node
-		assert list(node) == [81]
-		assert counts.get_count(born_id) is None
-		assert not o.services.Memory.has(born_proto)
-		assert born_id not in o.services.Cache.entities
-
-		# Existing birth, release and re-acquisition remain single commits.
-		# --------------------------------------------------------------
-		del node
-
-		before = o.services.Memory.env.info()['last_txnid']
-		assert counts.release(identifier)
-		assert counts.get_count(identifier) == 0
-		assert o.services.Memory.env.info()['last_txnid'] == before + 1
-
-		before = o.services.Memory.env.info()['last_txnid']
-		node = o.services.Entity.get(identifier)
-		assert counts.get_count(identifier) == 1
-		assert o.services.Entity.get(identifier) is node
-		assert o.services.Memory.env.info()['last_txnid'] == before + 1
-
-		print('Actual O ownership: rollback restores List values and canonical wrapper, conserves old count, discards aborted birth; one commit')
+	print('Actual O ownership: rollback restores List values and canonical wrapper, conserves old count, discards aborted birth; one commit; explicit drop and rollback')
 
 o.services.Memory.env.close()
 ''')
@@ -947,7 +954,10 @@ identifier = int(identifier)
 with lmdb.open(directory, sync=False) as env:
 	with env.begin(write=True) as writer:
 		count = writer.get(f'garbage/counts/{identifier}'.encode())
-		assert count is not None and msgpack.unpackb(count) == 0
+		if expected == 'retained':
+			assert count is not None and msgpack.unpackb(count) == 0
+		else:
+			assert count is None or msgpack.unpackb(count) == 0
 		roots = set()
 
 		with writer.cursor() as cursor:
@@ -987,7 +997,7 @@ def verify_peer(identifier, retained):
 
 	assert result.returncode == 0, result.stdout + result.stderr
 
-with BirthBatch(), CacheCounts() as counts:
+with CacheCounts() as counts:
 	pending = o.List([17])
 	identifier = pending.id
 	items = o.List([o.List([]), pending])
@@ -1050,7 +1060,7 @@ with BirthBatch(), CacheCounts() as counts:
 
 	# The records can be removed only after the last outstanding ID owner.
 	# --------------------------------------------------------------
-	assert counts.get_count(identifier) == 0
+	assert counts.get_count(identifier) is None
 	assert identifier not in o.services.Cache.entities
 	assert not o.services.Id.has(identifier)
 	print('Retained snapshot ownership: list, dict, stale snapshot and selection; zero cache count; independent writer observes protection until last release; no eager materialization')
@@ -1089,6 +1099,35 @@ with BirthBatch(), CacheCounts() as counts:
 	verify_peer(old_id, False)
 	assert not o.services.Id.has(old_id)
 	print('Actual rollback snapshot: escaped old ID survives; aborted birth absent; final release reclaims old record')
+
+	# Regular-object dependant iteration has the same native ID obligation.
+	# --------------------------------------------------------------
+	Node = o.T.extend('GcFieldSnapshot', first=o.T, second=o.T)
+	child = o.List([])
+	child_id = child.id
+	holder = Node(first=o.List([]), second=child)
+
+	with o.services.Memory.write():
+		assert not hasattr(holder, 'missing_field')
+		o.V.gc_field_holder = holder
+
+	o.services.Cache.invalidate([holder.id])
+	dependants = holder.__dependants__()
+	name, _, first = next(dependants)
+	assert name == 'first'
+	del holder.second
+	del child
+
+	assert counts.release(child_id)
+	retire()
+	verify_peer(child_id, True)
+	assert child_id not in o.services.Cache.entities
+
+	dependants.close()
+	retire()
+	verify_peer(child_id, False)
+	assert not o.services.Id.has(child_id)
+	print('Actual regular-object dependant snapshot: zero-count detached ID retained until generator close')
 
 o.services.Memory.env.close()
 ''')

@@ -758,6 +758,9 @@ if len(sys.argv) == 3:
 
 	with o.services.Memory.read() as memory:
 		assert all(memory.has(f'ids/{identifier}') for identifier in lost)
+
+	del snapshot, held
+	Collector.compact()
 else:
 	o.V.local_kept = o.List([61])
 	local = create_detached()
@@ -854,8 +857,8 @@ else:
 			worker.communicate(timeout=15)
 ''')
 
-	# Show why a committed-write lock and unchanged Strong Cache cannot
-	# authorize collection after another thread materializes a cold root.
+	# Prevent the historically reproduced cold publication during a sweep.
+	# Preserve actual reclamation and forbid publication after record removal.
 	# ----------------------------------------------------------------------
 	def test_monitor_cold_materialization_witness(self):
 		self._run('''
@@ -864,7 +867,7 @@ import subprocess
 import sys
 
 from queue import Queue
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 
 from almasi import o
@@ -883,6 +886,9 @@ if len(sys.argv) == 3:
 
 	with open(manifest, 'w', encoding='utf-8') as stream:
 		stream.write(str(node.id))
+
+	del node
+	Collector.compact()
 else:
 	child = subprocess.run(
 		[sys.executable, '-c', sys.orig_argv[2], directory, 'worker'],
@@ -905,9 +911,17 @@ else:
 	assert identifier not in cache
 	assert o.services.Memory.has(proto)
 
-	captured = Event()
-	acquired = Event()
-	results  = Queue()
+	captured  = Event()
+	attempted = Event()
+	acquired  = Event()
+	results   = Queue()
+	observed  = []
+
+	def acquire_cold():
+		assert captured.wait(10)
+		attempted.set()
+		observed.append(o.services.Entity.get(identifier))
+		acquired.set()
 
 	def collect_after_snapshot(sample):
 		o.services.Monitor.unsubscribe(collect_after_snapshot)
@@ -919,40 +933,34 @@ else:
 			}
 
 			assert identifier not in roots
+			assert o.services.Memory.get(f'garbage/counts/{identifier}') == 0
 			captured.set()
-			assert acquired.wait(10)
-			assert identifier in cache
+			assert attempted.wait(10)
+			assert not acquired.wait(0.1)
+			assert identifier not in cache
 
 			removed = Collector.collect(roots)
 
 		results.put(removed)
 
+	worker = Thread(target=acquire_cold)
+	worker.start()
 	o.services.Monitor.subscribe(collect_after_snapshot)
 
 	try:
-		assert captured.wait(10)
-
-		# An LMDB writer is already open on the Monitor thread.
-		# A cold reader still materializes the existing native object.
-		# --------------------------------------------------------------
-		node = o.services.Entity.get(identifier)
-
-		assert type(node) is Node
-		assert cache[identifier] is node
-
-		acquired.set()
 		removed = results.get(timeout=15)
+		assert acquired.wait(10)
 	finally:
-		acquired.set()
 		o.services.Monitor.unsubscribe(collect_after_snapshot)
+		worker.join(10)
 
-	# This is a negative witness. The registry still contains a real
-	# live wrapper although its committed instance record is gone.
-	# --------------------------------------------------------------
+	assert not worker.is_alive()
+	assert observed == [o.Undefined]
 	assert identifier in removed
-	assert cache[identifier] is node
+	assert identifier not in cache
 	assert not o.services.Memory.has(proto)
 	assert not o.services.Memory.has(f'ids/{identifier}')
+
 ''')
 
 	# Prove that draining a managed process set does not exclude another

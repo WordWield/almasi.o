@@ -7,6 +7,8 @@
 from almasi import o
 class Cache(o.Singleton):
 
+	_COUNT_PREFIX = 'garbage/counts/'  # Shared count of materialized instance memberships.
+
 	# ======================================================================
 	# PUBLIC METHODS
 	# ======================================================================
@@ -42,8 +44,22 @@ class Cache(o.Singleton):
 						if other_proto != entity.__proto__:
 							raise TypeError(f'Annotation `{annotation}` is already defined in `{other_proto}`')
 
-			self.entities[entity.id]        = entity
-			self.entities[entity.__proto__] = entity
+				self.entities[entity.id]        = entity
+				self.entities[entity.__proto__] = entity
+			else:
+				identifier = entity.id
+				proto      = entity.__proto__
+
+				with o.services.Memory.write() as memory:
+					if identifier not in self.entities:
+						if memory.has(proto):
+							key = f'{self._COUNT_PREFIX}{identifier}'
+							memory.set(key, memory.get(key, 0) + 1, ())
+
+							self.entities[identifier] = entity
+							self.entities[proto]      = entity
+						else:
+							raise LookupError(f'Instance missing during registration: {identifier}')
 
 	# Invalidate selected owners, or the entire ontology for None.
 	# ----------------------------------------------------------------------
@@ -92,13 +108,23 @@ class Cache(o.Singleton):
 
 				if current is not entity:
 					if current is not None:
-						self.unregister(current)
+						if isinstance(current, type):
+							self.unregister(current)
+						else:
+							del self.entities[id]
+							self.entities.pop(current.__proto__, None)
 
 					if entity is not None:
 						restore.append(entity)
 
+		# Instance membership counts are restored by the still-open parent writer.
+		# --------------------------------------------------------------
 		for entity in restore:
-			self.register(entity)
+			if isinstance(entity, type):
+				self.register(entity)
+			else:
+				self.entities[entity.id]        = entity
+				self.entities[entity.__proto__] = entity
 
 		self.invalidate(ids)
 
@@ -110,19 +136,35 @@ class Cache(o.Singleton):
 	# Unregister both lookup keys and the annotation belonging to a class.
 	# ----------------------------------------------------------------------
 	def unregister(self, entity):
-		if entity.id in self.entities:
-			o.services.Memory.track_removal(self.entities[entity.id])
+		identifier = entity.id
+		proto      = entity.__proto__
 
+		if identifier in self.entities:
 			if isinstance(entity, type):
+				o.services.Memory.track_removal(self.entities[identifier])
+
 				if '__annotation__' in entity.__dict__:
 					annotation = entity.__annotation__.annotation
 
-					if annotation in self.cast_map:
-						if self.cast_map[annotation] == entity.__proto__:
-							del self.cast_map[annotation]
+					if self.cast_map.get(annotation) == proto:
+						del self.cast_map[annotation]
 
-			del self.entities[entity.id]
-			del self.entities[entity.__proto__]
+				del self.entities[identifier]
+				del self.entities[proto]
+			else:
+				with o.services.Memory.write() as memory:
+					if identifier in self.entities:
+						key   = f'{self._COUNT_PREFIX}{identifier}'
+						count = memory.get(key, 0)
+
+						if count > 0:
+							o.services.Memory.track_removal(self.entities[identifier])
+							memory.set(key, count - 1, ())
+
+							del self.entities[identifier]
+							del self.entities[proto]
+						else:
+							raise RuntimeError(f'Instance has no cache membership: {identifier}')
 
 	# Replace a class with its successor, restoring the original on failure.
 	# ----------------------------------------------------------------------

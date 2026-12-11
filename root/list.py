@@ -37,7 +37,8 @@ class List(o.T):
 	def __getitem__(self, index):
 		o.Timer.start('o.List.__getitem__')
 
-		value = o.services.Entity.value(self.__items__[index])
+		items = self.__items__
+		value = o.services.Entity.value(items[index])
 
 		o.Timer.stop('o.List.__getitem__')
 		return value

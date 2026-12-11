@@ -20,7 +20,10 @@ UNDEFINED = o.Undefined
 
 class MemoryBatch:
 
-	_RETAINED_PREFIX = 'garbage/retained/'  # Lifetime metadata independent of application rollback.
+	_RETAINED_PREFIX = 'garbage/retained/'  # Snapshot obligations independent of application rollback.
+	_COUNT_PREFIX    = 'garbage/counts/'    # Shared cache membership counts.
+
+	_counts = None  # First local membership state for identities touched by this writer.
 
 	# Create batch with lazily tracked rollback caches.
 	# ----------------------------------------------------------------------
@@ -72,6 +75,7 @@ class MemoryBatch:
 			ids       = self.ids
 			zones     = self.zones
 			removed   = self.removed
+			counts    = self._counts
 
 			try:
 				if self.write:
@@ -87,8 +91,14 @@ class MemoryBatch:
 						self.ids     = []
 						self.zones   = None
 						self.removed = None
+						self._counts = None
+
+						if counts is not None:
+							counts = {key: (was_member, self.get(key, 0)) for key, was_member in counts.items()}
+
 						self._restore_retained(retained)
 						self._restore_cache(ids, zones, removed)
+						self._restore_counts(counts)
 
 						if self.failed:
 							raise RuntimeError('Lifetime restoration failed')
@@ -121,6 +131,7 @@ class MemoryBatch:
 				self.failed  = False
 				self.zones   = None
 				self.removed = None
+				self._counts = None
 				self.tx      = None
 				self.ctx     = None
 				self.depth   = 0
@@ -154,6 +165,24 @@ class MemoryBatch:
 
 				if survivors:
 					self.set(key, survivors, ())
+
+	# Restore only membership differences that survive the application's rollback.
+	# ----------------------------------------------------------------------
+	def _restore_counts(self, counts):
+		if counts is not None:
+			entities = o.services.Cache.entities
+
+			for key, (was_member, previous) in counts.items():
+				identifier = int(key[len(self._COUNT_PREFIX):])
+				entity     = entities.get(identifier)
+				is_member  = entity is not None and not isinstance(entity, type) and self.has(entity.__proto__)
+				count      = previous + int(is_member) - int(was_member)
+
+				if count >= 0:
+					if self.get(key, 0) != count:
+						self.set(key, count, ())
+				else:
+					raise RuntimeError(f'Invalid restored membership count: {identifier}')
 
 	# Restore the existing canonical cache after application data has rolled back.
 	# ----------------------------------------------------------------------
@@ -198,6 +227,19 @@ class MemoryBatch:
 	def set(self, key, value, owner_id):
 		try:
 			memory = self.memory
+
+			# The first count transition determines the local pre-write membership.
+			# --------------------------------------------------------------
+			if type(owner_id) is tuple and not owner_id and isinstance(key, str) and key.startswith(self._COUNT_PREFIX):
+				if self._counts is None:
+					self._counts = {}
+
+				if key not in self._counts:
+					previous = self.get(key, 0)
+
+					if previous != value:
+						self._counts[key] = value < previous
+
 			self.tx.put(memory._key(key), memory.to_bytes(value))
 
 			self._notify(owner_id)
