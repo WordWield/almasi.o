@@ -67,38 +67,61 @@ def get_edges(memory, identifier, proto):
 			assert type(value) is int, key
 			yield value
 
-	parent = memory.get(f'tree/parents/{identifier}', None)
 
-	if parent is not None:
-		yield parent
+# Compute one persistent closure; only live runtime roots need ancestry.
+# ----------------------------------------------------------------------
+def find_unreachable(memory, records, roots):
+	pending = list(roots)
+	marked  = set()
+
+	for identifier in roots:
+		parent = memory.get(f'tree/parents/{identifier}', None)
+
+		while parent is not None:
+			pending.append(parent)
+			parent = memory.get(f'tree/parents/{parent}', None)
+
+	if memory.has(ROOT):
+		pending.append(o.services.Id.hash(ROOT))
+
+	while pending:
+		identifier = pending.pop()
+
+		if identifier not in marked:
+			assert identifier in records and memory.has(records[identifier]), identifier
+			marked.add(identifier)
+			pending.extend(get_edges(memory, identifier, records[identifier]))
+
+	return records.keys() - marked
 
 
-# One reachability law for both topologies, used ONLY at exclusive startup.
+# Remove instance facts, existing aliases and associated nonholding metadata.
+# The surrounding Memory transaction owns rollback for both disk and Cache.
+# ----------------------------------------------------------------------
+def delete_records(memory, records, identifiers):
+	cache = o.services.Cache
+
+	for identifier in identifiers:
+		proto  = records[identifier]
+		entity = cache.entities.get(identifier)
+
+		if entity is not None:
+			cache.unregister(entity)
+
+		memory.unset(proto, (identifier, o.services.Id.hash(proto.rsplit('.', 1)[0])))
+		memory.unset_all(f'{proto}.', identifier)
+		o.services.Id.unset(identifier)
+		memory.unset(f'tree/parents/{identifier}', identifier)
+		memory.unset(f'{ROOT}.__auth__/{identifier}', identifier)
+
+
+# Startup has no live runtime roots after exclusive lifetime admission.
 # ----------------------------------------------------------------------
 def collect(self):
 	with o.services.Memory.write() as memory:
 		records = get_records(memory)
-		pending = [o.services.Id.hash(ROOT)] if memory.has(ROOT) else []
-		marked  = set()
-
-		assert pending or not records
-
-		while pending:
-			identifier = pending.pop()
-
-			if identifier not in marked:
-				assert identifier in records and memory.has(records[identifier]), identifier
-				marked.add(identifier)
-				pending.extend(get_edges(memory, identifier, records[identifier]))
-
-		for identifier in records.keys() - marked:
-			proto = records[identifier]
-			memory.unset(proto, (identifier, o.services.Id.hash(proto.rsplit('.', 1)[0])))
-			memory.unset_all(f'{proto}.', identifier)
-			o.services.Id.unset(identifier)
-			memory.unset(f'tree/parents/{identifier}', identifier)
-			memory.unset(f'{ROOT}.__auth__/{identifier}', identifier)
-
+		assert memory.has(ROOT) or not records
+		delete_records(memory, records, find_unreachable(memory, records, set()))
 		memory.unset_all('garbage/', ())
 
 

@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 from almasi import o
 
-from p1 import collect, get_records, ignore_edge
+from p1 import collect, delete_records, find_unreachable, get_records, get_edges, ignore_edge
 from p2 import get_cache_roots, get_roots, get_unreachable
 from p3 import finish, read, send
 
@@ -58,7 +58,6 @@ def initialize(self):
 # ----------------------------------------------------------------------
 def sweep(abort=False):
 	memory = o.services.Memory
-	cache  = o.services.Cache
 	gate   = os.open(memory.path, os.O_RDONLY)
 	result = None
 
@@ -80,19 +79,8 @@ def sweep(abort=False):
 				if roots is not None:
 					with memory.write() as batch:
 						records = get_records(batch)
-						result  = get_unreachable(records, roots)
-
-						for identifier in result:
-							proto  = records[identifier]
-							entity = cache.entities.get(identifier)
-
-							if entity is not None:
-								cache.unregister(entity)
-
-							batch.unset(proto, (identifier, o.services.Id.hash(proto.rsplit('.', 1)[0])))
-							batch.unset_all(f'{proto}.', identifier)
-							batch.unset(f'tree/parents/{identifier}', identifier)
-							o.services.Id.unset(identifier)
+						result  = find_unreachable(batch, records, roots)
+						delete_records(batch, records, result)
 
 						if abort:
 							raise RuntimeError('P4 injected rollback')
@@ -355,6 +343,58 @@ def verify_cold_identity(directory):
 			producer.communicate(timeout=TIMEOUT)
 
 
+# Verify tree navigation retention and nonholding authorization cleanup.
+# ----------------------------------------------------------------------
+def verify_tree():
+	held = o.T()
+	sibling = o.T()
+	parent = o.List([held, sibling])
+	parent_id, sibling_id = parent.id, sibling.id
+	held_id = held.id
+	auth = o.services.Auth
+	auth.set(parent, 7, 'rw')
+	del parent, sibling
+
+	kept = o.List([o.T()])
+	o.V.p7_kept = kept
+	auth.set(kept, 8, 'r')
+	kept_id = kept.id
+
+	dead = o.List([o.T()])
+	dead_id = dead.id
+	dead_child = dead[0].id
+	auth.set(dead, 7, 'w')
+	del dead
+
+	with o.services.Memory.read() as memory:
+		records = get_records(memory)
+		assert not list(get_edges(memory, held_id, records[held_id]))
+		assert memory.get(f'tree/parents/{held_id}') == parent_id
+		assert {dead_id, dead_child} <= find_unreachable(memory, records, {held_id, kept_id})
+
+	result = sweep()
+	assert {dead_id, dead_child} <= result
+	assert {held_id, parent_id, sibling_id, kept_id}.isdisjoint(result)
+	assert held.parent.id == parent_id
+	assert held.parent[1].id == sibling_id
+	assert auth.can(7, held, 'w')
+	assert auth.can(8, kept[0], 'r')
+	assert dead_id not in o.V.__auth__
+	assert not o.services.Memory.has(f'tree/parents/{dead_child}')
+
+	del held
+	result = sweep()
+	assert {held_id, parent_id, sibling_id} <= result
+	assert kept_id not in result
+	assert parent_id not in o.V.__auth__
+	assert not o.services.Memory.has(f'tree/parents/{held_id}')
+	assert not o.services.Memory.has(f'tree/parents/{sibling_id}')
+	assert not o.services.Id.has(parent_id)
+	assert auth.can(8, kept[0], 'r')
+	assert o.V.p7_kept is kept
+	print('P7: one native mark/sweep; tree parent navigation and inherited Auth preserved until final release; dead mappings, reverse edges and policies removed', flush=True)
+
+
 # Use the genuine startup path for the negative control; replace only Garbage
 # in the isolated candidate, leaving every production source unchanged.
 # ----------------------------------------------------------------------
@@ -383,10 +423,12 @@ def run(directory, mode, arguments):
 		garbage = o.services.Garbage
 
 		with patch.object(garbage, 'initialize', partial(initialize, garbage)), patch.object(type(garbage), 'on_instance_link', ignore_edge), patch.object(type(garbage), 'on_instance_unlink', ignore_edge):
-			o.start(path=path)
+			o.start(path=path, tree_mode=True if mode == 'candidate-tree' else None)
 
 			try:
-				if mode == 'candidate-peer':
+				if mode == 'candidate-tree':
+					verify_tree()
+				elif mode == 'candidate-peer':
 					print(json.dumps({'ready': True}), flush=True)
 					assert sys.stdin.readline().strip() == 'exit'
 				elif mode == 'candidate-mutate':
@@ -456,3 +498,6 @@ if __name__ == '__main__':
 
 		with tempfile.TemporaryDirectory(prefix='o_minimal_gc_p6_identity_') as directory:
 			verify_cold_identity(directory)
+
+		with tempfile.TemporaryDirectory(prefix='o_minimal_gc_p7_tree_') as directory:
+			subprocess.run([sys.executable, __file__, directory, 'candidate-tree'], check=True, timeout=120)

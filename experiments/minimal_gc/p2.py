@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 from almasi import o
 
-from p1 import collect, get_records, get_edges, ignore_edge
+from p1 import collect, find_unreachable, get_records, ignore_edge
 
 
 ROOT = 'o.T.V._0'
@@ -93,22 +93,10 @@ def get_cache_roots(identities):
 # Compute the same persistent closure as P1 without deleting anything.
 # ----------------------------------------------------------------------
 def get_unreachable(records, roots):
-	pending = list(roots)
-	marked = set()
-
 	with o.services.Memory.read() as memory:
-		if memory.has(ROOT):
-			pending.append(o.services.Id.hash(ROOT))
+		result = find_unreachable(memory, records, roots)
 
-		while pending:
-			identifier = pending.pop()
-
-			if identifier not in marked:
-				assert identifier in records and memory.has(records[identifier])
-				marked.add(identifier)
-				pending.extend(get_edges(memory, identifier, records[identifier]))
-
-	return records.keys() - marked
+	return result
 
 
 # Observe current records and existing local Python obligations separately.
