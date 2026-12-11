@@ -39,8 +39,8 @@ class TestBoundaries(unittest.TestCase):
 	# PUBLIC METHODS
 	# ======================================================================
 
-	# Reproduce a missing cached ID held by a suspended native list iterator.
-	# This is a negative witness, not acceptance of automatic collection.
+	# Preserve the previously failing suspended iterator without explicit roots.
+	# The separate pre-integration revision records the original negative witness.
 	# ----------------------------------------------------------------------
 	def test_suspended_iterator_witness(self):
 		self._run('''
@@ -66,13 +66,17 @@ del items[1]
 roots   = Collector.compact()
 removed = Collector.collect(roots)
 
-assert stale_id in removed
+assert stale_id not in removed
+assert stale_id not in o.services.Cache.entities
 o.services.Cache.invalidate_all()
 assert list(items) == [first]
 
 # The suspended iterator still owns the previous native list of integer IDs.
-# It is not a materialized O wrapper, and refreshing Cache cannot update it.
-assert next(iterator) is o.Undefined
+# The retained row, not a materialized wrapper, protects the old identity.
+assert next(iterator).id == stale_id
+iterator.close()
+roots = Collector.compact()
+assert stale_id in Collector.collect(roots)
 ''')
 
 	# Reproduce identity duplication when a native finalizer reenters O.
@@ -813,9 +817,18 @@ else:
 		finally:
 			o.services.Monitor.unsubscribe(collect_at_checkpoint)
 
-		expected = remote - {cross.id}
+		with o.services.Memory.read() as memory:
+			retained_ids = {
+				identifier
+				for _, ids in memory.items('garbage/retained/')
+				for identifier in ids
+			}
 
+		expected = remote - {cross.id} - retained_ids
+
+		assert expected
 		assert expected <= removed
+		assert (remote & retained_ids).isdisjoint(removed)
 		assert local.isdisjoint(removed)
 		assert cross.id not in removed and kept not in removed
 
@@ -865,7 +878,8 @@ type(o).__app__ = SimpleNamespace(__lib_path__=directory)
 o.start(path=os.path.join(directory, 'ontology'))
 
 if len(sys.argv) == 3:
-	node = o.List([81])
+	Node = o.T.extend('GcColdRoot', value=int)
+	node = Node(value=81)
 
 	with open(manifest, 'w', encoding='utf-8') as stream:
 		stream.write(str(node.id))
@@ -918,7 +932,7 @@ else:
 		# --------------------------------------------------------------
 		node = o.services.Entity.get(identifier)
 
-		assert node[0] == 81
+		assert node.value == 81
 		assert cache[identifier] is node
 
 		acquired.set()

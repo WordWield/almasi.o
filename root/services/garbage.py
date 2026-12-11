@@ -93,15 +93,20 @@ class Garbage(o.Singleton):
 					self._session   = self._RETAINED_PREFIX + uuid4().hex + '/'
 					self._snapshots = WeakValueDictionary()
 
+				retained = []
+
 				for identifier in ids:
 					proto = memory.get(f'ids/{identifier}', None)
 
-					if proto is None or not memory.has(proto):
+					if proto is not None and memory.has(proto):
+						retained.append(identifier)
+					elif not isinstance(result, set):
 						raise LookupError(f'Snapshot identity is missing: {identifier}')
 
-				key = self._session + str(id(result))
-				memory.set(key, list(ids), ())
-				self._snapshots[key] = result
+				if retained:
+					key = self._session + str(id(result))
+					memory.set(key, retained, ())
+					self._snapshots[key] = result
 
 		return result
 

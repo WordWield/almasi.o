@@ -26,22 +26,23 @@ class Selection(o.Module):
 		self,
 		*candidates  # O types, nodes, IDs, selections or iterables of nodes/IDs.
 	):
-		ids = set()
+		with o.services.Memory.write():
+			ids = set()
 
-		for candidate in candidates:
-			if isinstance(candidate, o.TMeta):
-				ids.update(node.id for node in candidate)
-			elif isinstance(candidate, o.Selection):
-				ids.update(candidate.ids)
-			elif isinstance(candidate, o.T) or type(candidate) is int:
-				ids.add(self._get_id(candidate))
-			elif not isinstance(candidate, (str, bytes, type, o.Module)):
-				for node in candidate:
-					ids.add(self._get_id(node))
-			else:
-				raise TypeError('Expected O selection candidates')
+			for candidate in candidates:
+				if isinstance(candidate, o.TMeta):
+					ids.update(node.id for node in candidate)
+				elif isinstance(candidate, o.Selection):
+					ids.update(candidate.ids)
+				elif isinstance(candidate, o.T) or type(candidate) is int:
+					ids.add(self._get_id(candidate))
+				elif not isinstance(candidate, (str, bytes, type, o.Module)):
+					for node in candidate:
+						ids.add(self._get_id(node))
+				else:
+					raise TypeError('Expected O selection candidates')
 
-		self._members = o.services.Garbage.retain(ids)
+			self._members = o.services.Garbage.retain(ids)
 
 	# Resolve the original entities without retaining a second object cache.
 	# ----------------------------------------------------------------------
@@ -69,7 +70,9 @@ class Selection(o.Module):
 		if isinstance(node, (o.T, o.TMeta)) or type(node) is int:
 			node_id = node if type(node) is int else node.id
 
-			if o.services.Entity.exists(node_id):
+			proto = o.services.Memory.get(f'ids/{node_id}', None)
+
+			if proto is not None and o.services.Entity.exists(node_id) and o.services.Memory.has(proto):
 				result = node_id
 			else:
 				raise LookupError(f'Selected node is missing: {node_id}')

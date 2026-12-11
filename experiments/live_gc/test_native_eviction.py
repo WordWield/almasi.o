@@ -625,7 +625,7 @@ with CacheCounts() as counts:
 				node    = o.services.Entity.get(identifier)
 				elapsed = time.perf_counter_ns() - started
 
-			expected = 1 if mode == 'batch' else SIZE + 1
+			expected = 1
 
 			assert o.services.Memory.env.info()['last_txnid'] == before + expected
 			assert counts.get_count(identifier) == 1
@@ -649,7 +649,7 @@ with CacheCounts() as counts:
 
 	individual = statistics.median(samples['individual'])
 	batch      = statistics.median(samples['batch'])
-	print(f'Cold Dict boundary: {SIZE + 1} -> 1 commits, {individual:.3f} -> {batch:.3f} us/dict; {(batch / individual - 1) * 100:+.1f}%')
+	print(f'Cold Dict boundary: native and explicitly grouped paths both one commit, {individual:.3f} vs {batch:.3f} us/dict')
 ''')
 
 
@@ -928,8 +928,6 @@ o.services.Memory.env.close()
 import os
 import subprocess
 import sys
-import uuid
-import weakref
 
 from types import SimpleNamespace
 
@@ -938,7 +936,6 @@ from birth_batch import BirthBatch
 from cache_counts import CacheCounts
 
 PREFIX = 'garbage/retained/'
-SESSION = PREFIX + uuid.uuid4().hex + '/'
 PEER = """
 import sys
 import lmdb
