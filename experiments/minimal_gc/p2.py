@@ -74,7 +74,7 @@ def get_snapshot_roots(identities):
 
 # Read the existing strong registry at a quiescent point, without changing it.
 # ----------------------------------------------------------------------
-def get_cache_roots(identities):
+def get_cache_roots(identities, incoming=None):
 	entities = o.services.Cache.entities
 	roots = set()
 
@@ -82,12 +82,64 @@ def get_cache_roots(identities):
 		entity = entities.get(identifier)
 
 		if entity is not None:
-			if sys.getrefcount(entity) > 4 or weakref.getweakrefcount(entity):
+			internal = 0 if incoming is None else incoming.get(identifier, 0)
+
+			if sys.getrefcount(entity) > 4 + internal or weakref.getweakrefcount(entity):
 				roots.add(identifier)
 
 		del entity
 
 	return roots
+
+
+# Observe the already materialized graph, excluding its own public-slot
+# references from external ownership. No wrapper is retained by the result.
+# ----------------------------------------------------------------------
+def get_cache_edges(identities):
+	entities = o.services.Cache.entities
+	edges    = {}
+	incoming = {}
+
+	for identifier in identities:
+		entity = entities.get(identifier)
+
+		if entity is not None:
+			fields   = vars(entity)
+			children = set()
+
+			for name, value in fields.items():
+				if not name.startswith('_') and isinstance(value, o.T):
+					child = value.id
+
+					if child in identities and entities.get(child) is value:
+						incoming[child] = incoming.get(child, 0) + 1
+						children.add(child)
+
+			for name, value in fields['__zone__'].cache.items():
+				if type(name) is str and not name.startswith('_') and '.' not in name and type(value) is int:
+					children.add(value)
+
+			items = fields.get('__items__', ())
+			children.update(items)
+
+			if type(items) is dict:
+				children.update(items.values())
+
+			edges[identifier] = children & identities
+
+	return edges, incoming
+
+
+# Combine persistent roots, outstanding snapshots and observed native views.
+# This is an experimental graph-mode census, not a universal root contract.
+# ----------------------------------------------------------------------
+def get_observed_roots(records):
+	identities       = set(records)
+	edges, incoming = get_cache_edges(identities)
+	snapshots       = get_snapshot_roots(identities)
+	roots           = None if snapshots is None else snapshots | get_cache_roots(identities, incoming)
+
+	return roots, edges
 
 
 # Compute the same persistent closure as P1 without deleting anything.

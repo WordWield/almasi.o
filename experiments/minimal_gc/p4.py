@@ -22,7 +22,7 @@ from unittest.mock import patch
 from almasi import o
 
 from p1 import ROOT, delete_records, find_unreachable, get_records, get_edges, ignore_edge
-from p2 import get_cache_roots, get_roots, get_snapshot_roots, get_unreachable
+from p2 import get_cache_roots, get_observed_roots, get_roots, get_snapshot_roots, get_unreachable
 from p3 import finish, read, send
 
 
@@ -41,7 +41,11 @@ def initialize(self):
 
 # Startup and closed local maintenance differ only in their runtime roots.
 # ----------------------------------------------------------------------
-def sweep(abort=False, startup=False):
+def sweep(
+	abort   = False,
+	startup = False,
+	observe = None
+):
 	memory = o.services.Memory
 	gate   = os.open(memory.path, os.O_RDONLY)
 	result = None
@@ -61,16 +65,20 @@ def sweep(abort=False, startup=False):
 				with memory.write() as batch:
 					records = get_records(batch)
 					roots   = set()
+					edges   = None
 
 					if not startup:
-						o.services.Cache.invalidate(records.keys())
-						identities = set(records)
-						snapshots  = get_snapshot_roots(identities)
-						roots      = None if snapshots is None else snapshots | get_cache_roots(identities)
+						if observe is None:
+							o.services.Cache.invalidate(records.keys())
+							identities = set(records)
+							snapshots  = get_snapshot_roots(identities)
+							roots      = None if snapshots is None else snapshots | get_cache_roots(identities)
+						else:
+							roots, edges = observe(records)
 
 					if roots is not None:
 						assert batch.has(ROOT) or not records
-						result = find_unreachable(batch, records, roots)
+						result = find_unreachable(batch, records, roots, edges)
 						delete_records(batch, records, result)
 
 						if startup:
@@ -626,6 +634,88 @@ def verify_legacy(directory):
 	print('P8: unified startup/live sweep migrated actual legacy stale IDs and Auth policies, reclaimed never-rooted instance and repeated restart was idempotent', flush=True)
 
 
+# Preserve stale native views without invoking cache invalidation in GC.
+# ----------------------------------------------------------------------
+def verify_readonly(directory):
+	Node = o.T.extend('P11Node', child=o.F(o.T, default=None))
+	left = Node()
+	right = Node()
+	left.child = right
+	right.child = left
+	cycle = {left.id, right.id}
+	del left, right
+
+	held = Node(child=Node())
+	stale = o.List([Node(), Node()])
+	dictionary = o.Dict({'a': Node(), 'b': Node()})
+	field_id, list_id, dict_id = held.child.id, stale[1].id, dictionary['b'].id
+
+	o.V.p11_held = held
+	o.V.p11_list = stale
+	o.V.p11_dict = dictionary
+	iterator = iter(stale)
+	next(iterator)
+
+	peer = start(directory, 'candidate-readonly-mutate')
+
+	try:
+		assert read(peer)['mutated']
+		finish(peer)
+	finally:
+		if peer.poll() is None:
+			peer.kill()
+			peer.communicate(timeout=TIMEOUT)
+
+	assert held.child.id == field_id
+	assert stale[1].id == list_id
+	assert dictionary['b'].id == dict_id
+	cache = o.services.Cache
+	before = get_state()
+	aliases = set(cache.entities)
+
+	with o.services.Memory.read() as memory:
+		records = get_records(memory)
+		started = time.perf_counter_ns()
+		roots, edges = get_observed_roots(records)
+		unreachable = find_unreachable(memory, records, roots, edges)
+		elapsed = (time.perf_counter_ns() - started) / 1e6
+
+	assert get_state() == before
+	assert set(cache.entities) == aliases
+	assert cycle <= unreachable
+	assert {field_id, list_id, dict_id}.isdisjoint(unreachable)
+
+	with patch.object(cache, 'invalidate', side_effect=AssertionError('GC must not normalize views')):
+		result = sweep(observe=get_observed_roots)
+
+	assert cycle <= result
+	assert {field_id, list_id, dict_id}.isdisjoint(result)
+	assert held.child.id == field_id
+	assert stale[1].id == list_id
+	assert dictionary['b'].id == dict_id
+
+	# Normal invalidation remains owned by Cache and the change queue.
+	# An old iterator still keeps the independently detached ID alive.
+	# --------------------------------------------------------------
+	cache.invalidate({held.id, stale.id, dictionary.id})
+	assert held.child is None
+	assert len(stale) == len(dictionary) == 1
+
+	with patch.object(cache, 'invalidate', side_effect=AssertionError('GC must not normalize views')):
+		result = sweep(observe=get_observed_roots)
+		assert {field_id, dict_id} <= result
+		assert list_id not in result
+		assert next(iterator).id == list_id
+		iterator.close()
+		del iterator
+		assert list_id in sweep(observe=get_observed_roots)
+
+	assert o.V.p11_held is held
+	assert o.V.p11_list is stale
+	assert o.V.p11_dict is dictionary
+	print(f'P11: nonmutating runtime graph reclaimed cache-only cycle, conserved stale field/List/Dict and suspended iterator, then reclaimed released IDs; {len(records)} records, {elapsed:.3f} ms observation and mark', flush=True)
+
+
 # Use the genuine startup path for the negative control; replace only Garbage
 # in the isolated candidate, leaving every production source unchanged.
 # ----------------------------------------------------------------------
@@ -671,6 +761,13 @@ def run(directory, mode, arguments):
 				elif mode == 'candidate-peer':
 					print(json.dumps({'ready': True}), flush=True)
 					assert sys.stdin.readline().strip() == 'exit'
+				elif mode == 'candidate-readonly':
+					verify_readonly(directory)
+				elif mode == 'candidate-readonly-mutate':
+					o.V.p11_held.child = None
+					del o.V.p11_list[1]
+					del o.V.p11_dict['b']
+					print(json.dumps({'mutated': True}), flush=True)
 				elif mode == 'candidate-mutate':
 					del o.V.p5_stale[1]
 					del o.V.p5_snapshot[1]
@@ -747,3 +844,6 @@ if __name__ == '__main__':
 
 		with tempfile.TemporaryDirectory(prefix='o_minimal_gc_p9_boundary_') as directory:
 			subprocess.run([sys.executable, __file__, directory, 'candidate-boundary'], check=True, timeout=120)
+
+		with tempfile.TemporaryDirectory(prefix='o_minimal_gc_p11_readonly_') as directory:
+			subprocess.run([sys.executable, __file__, directory, 'candidate-readonly'], check=True, timeout=120)

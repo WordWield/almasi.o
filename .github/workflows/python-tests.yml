@@ -21,7 +21,7 @@ on:
 
 jobs:
   tests:
-    name: ${{ github.event_name == 'pull_request' && format('almasi.o:#{0}:Minimal GC P1-P10 (Python {1})', github.event.pull_request.number, matrix.python-version) || format('almasi.o:{0}:Minimal GC P1-P10 (Python {1})', github.ref_name, matrix.python-version) }}
+    name: ${{ github.event_name == 'pull_request' && format('almasi.o:#{0}:Minimal GC P1-P11 (Python {1})', github.event.pull_request.number, matrix.python-version) || format('almasi.o:{0}:Minimal GC P1-P11 (Python {1})', github.ref_name, matrix.python-version) }}
     runs-on: self-hosted
     strategy:
       fail-fast: false
@@ -92,7 +92,7 @@ jobs:
           ALMASI_PATH: ${{ env.CI_ROOT }}
         run: python -u "$CI_ROOT/almasi.o/experiments/minimal_gc/p3.py"
 
-      - name: Minimal GC P4-P10 unified sweep and native reader visibility
+      - name: Minimal GC P4-P11 unified sweep and read-only census
         env:
           ALMASI_PATH: ${{ env.CI_ROOT }}
         run: python -u "$CI_ROOT/almasi.o/experiments/minimal_gc/p4.py"

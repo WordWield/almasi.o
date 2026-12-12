@@ -70,7 +70,7 @@ def get_edges(memory, identifier, proto):
 
 # Compute one persistent closure; only live runtime roots need ancestry.
 # ----------------------------------------------------------------------
-def find_unreachable(memory, records, roots):
+def find_unreachable(memory, records, roots, observed=None):
 	pending = list(roots)
 	marked  = set()
 
@@ -91,6 +91,9 @@ def find_unreachable(memory, records, roots):
 			assert identifier in records and memory.has(records[identifier]), identifier
 			marked.add(identifier)
 			pending.extend(get_edges(memory, identifier, records[identifier]))
+
+			if observed is not None:
+				pending.extend(observed.get(identifier, ()))
 
 	return records.keys() - marked
 
