@@ -1,9 +1,9 @@
 name: O consistency boundary diagnostic
-run-name: 'almasi.o:${{ github.ref_name }}:Native transaction reuse'
+run-name: 'almasi.o:${{ github.ref_name }}:Exact source freshness'
 on:
   push:
     branches: [experiment/multiprocess-write-consistency]
-    paths: ['experiments/consistency_native_transaction.py']
+    paths: ['experiments/consistency_exact_source.py']
 permissions:
   contents: read
 concurrency:
@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   diagnostic:
-    name: 'almasi.o:${{ github.ref_name }}:Native transaction reuse (Python 3.13)'
+    name: 'almasi.o:${{ github.ref_name }}:Exact source freshness (Python 3.13)'
     runs-on: self-hosted
     timeout-minutes: 12
     steps:
@@ -45,11 +45,11 @@ jobs:
           cp -a o "$work/candidate"
           ln -s "$work/baseline" "$ALMASI_PATH/almasi.o"
           cp -a core/a.py core/lib core/root core/plugins core/assets core/requirements.txt "$ALMASI_PATH/almasi.a/"
-          python -u o/experiments/consistency_native_transaction.py master
+          python -u o/experiments/consistency_exact_source.py master
           rm "$ALMASI_PATH/almasi.o"
           ln -s "$work/candidate" "$ALMASI_PATH/almasi.o"
-          python -u o/experiments/consistency_native_transaction.py patch "$work/candidate/root/t_meta.py"
-          python -u o/experiments/consistency_native_transaction.py candidate
+          python -u o/experiments/consistency_exact_source.py patch "$work/candidate/root"
+          python -u o/experiments/consistency_exact_source.py candidate
           python -u "$work/candidate/root/test.py"
       - name: Verify isolated test cleanup
         if: always()
