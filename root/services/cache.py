@@ -42,8 +42,18 @@ class Cache(o.Singleton):
 						if other_proto != entity.__proto__:
 							raise TypeError(f'Annotation `{annotation}` is already defined in `{other_proto}`')
 
-			self.entities[entity.id]        = entity
-			self.entities[entity.__proto__] = entity
+				self.entities[entity.id]        = entity
+				self.entities[entity.__proto__] = entity
+			else:
+				identifier = entity.id
+				proto      = entity.__proto__
+
+				with o.services.Memory.write():
+					if identifier not in self.entities:
+						o.services.Garbage.retain(entity)
+
+						self.entities[identifier] = entity
+						self.entities[proto]      = entity
 
 	# Invalidate selected owners, or the entire ontology for None.
 	# ----------------------------------------------------------------------

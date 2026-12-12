@@ -37,7 +37,8 @@ class List(o.T):
 	def __getitem__(self, index):
 		o.Timer.start('o.List.__getitem__')
 
-		value = o.services.Entity.value(self.__items__[index])
+		items = self.__items__
+		value = o.services.Entity.value(items[index])
 
 		o.Timer.stop('o.List.__getitem__')
 		return value
@@ -141,22 +142,23 @@ class List(o.T):
 		for item in items:
 			buffer.extend(item.to_bytes(8, ENDIAN))
 
-		object.__setattr__(self, '__items__', list(items))
 		self.__zone__.set('__items__', bytes(buffer))
+		object.__setattr__(self, '__items__', o.services.Garbage.retain(items))
 
 	# Load list ids
 	# ----------------------------------------------------------------------
 	def __load_items__(self):
-		value = self.__zone__.get('__items__', b'')
-		items = []
+		with o.services.Memory.write() as memory:
+			value = memory.get(f'{self.__proto__}.__items__', b'')
+			items = []
 
-		if isinstance(value, list):
-			items = value
-		else:
-			for i in range(0, len(value), 8):
-				items.append(int.from_bytes(value[i:i + 8], ENDIAN))
+			if isinstance(value, list):
+				items = value
+			else:
+				for i in range(0, len(value), 8):
+					items.append(int.from_bytes(value[i:i + 8], ENDIAN))
 
-		object.__setattr__(self, '__items__', items)
+			object.__setattr__(self, '__items__', o.services.Garbage.retain(items))
 
 	# ======================================================================
 	# PUBLIC METHODS
