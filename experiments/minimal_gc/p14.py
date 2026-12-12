@@ -138,7 +138,7 @@ def project(directory):
 
 					if isinstance(result, o.T):
 						name = f'{uuid4().hex}/' if late else ''
-						key  = f'{self._session}instance/{name}{result.id}' '''))
+						key  = f'{self._session}instance/{name}{result.id}' ''')
 	source = source.replace("{result.id}' \n", "{result.id}'\n")
 	source = replace(source, '\t\t\tself._release_cache(memory, roots, records)', '''			cached = records.keys() & o.services.Cache.entities.keys()
 
