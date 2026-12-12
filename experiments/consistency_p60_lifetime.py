@@ -78,7 +78,13 @@ def check(directory, topology, mode):
 		assert all(o.V.p60_members[index] is node for index, node in enumerate(nodes))
 		print('PUBLISHED ' + json.dumps({'mode': mode, 'topology': topology, 'retained': COUNT, 'ms': elapsed}), flush=True)
 
-		del o.V.p60_members
+		# Remove each actual holding edge, not merely the root's reference to its owner.
+		holder = o.V.p60_members
+		with o.services.Memory.write():
+			while len(holder):
+				del holder[-1]
+			del o.V.p60_members
+		del holder
 
 		if mode == 'master':
 			assert all(o.services.Garbage.garbage.has(identifier) for identifier in expected)
