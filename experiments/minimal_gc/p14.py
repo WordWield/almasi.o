@@ -403,7 +403,7 @@ def verify_reentry(o):
 		original = batch_type.unset
 		aborted  = False
 
-		with patch.object(batch_type, 'unset', partial(acquire_during_unset, original, o, id, target, observed)):
+		with patch.object(batch_type, 'unset', autospec=True, side_effect=partial(acquire_during_unset, original, o, id, target, observed)):
 			try:
 				garbage.collect(set())
 			except RuntimeError as error:
