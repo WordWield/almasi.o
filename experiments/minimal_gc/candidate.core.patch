@@ -1,0 +1,1134 @@
+diff --git a/root/services/garbage.py b/root/services/garbage.py
+--- a/root/services/garbage.py
++++ b/root/services/garbage.py
+@@ -1,78 +1,256 @@
+ # ==============================================================================
+ # GARBAGE SERVICE
+ # ==============================================================================
+-# Track references and collect unreachable persistent entities.
++# PURPOSE:
++# Reclaim persistent instances beyond the reach of all runtime owners.
++#
++# RESPONSIBILITY BOUNDARIES:
++# Owns: Runtime retention, persistent reachability and reclamation.
++# Delegates: Canonical wrappers to Cache and transactional storage to Memory.
+ # ==============================================================================
+ 
++import fcntl
++import importlib.util
++import os
++import re
++import shlex
++import subprocess
++import sysconfig
++import tempfile
++
++from uuid import uuid4
++from weakref import WeakValueDictionary
++
+ from almasi import o
++
++
+ class Garbage(o.Singleton):
+ 
+-	# Initialize service
++	_RETAINED_PREFIX = 'garbage/retained/'  # Shared identity obligations.
++	_ROOT_PROTO      = 'o.T.V._0'           # Persistent root identity.
++
++	_session   = None  # Namespace of the current runtime's obligations.
++	_snapshots = None  # Weak observations of native ID snapshots.
++	_lifetime  = None  # Store membership retained until process termination.
++	_evict     = None  # Native atomic cache-exclusive release.
++	_sweep     = None  # Writer whose root observation must remain valid.
++
++	class _SnapshotList(list):
++		__slots__ = ('__weakref__',)  # Observe actual snapshot lifetime.
++
++	class _SnapshotDict(dict):
++		__slots__ = ('__weakref__',)  # Observe actual snapshot lifetime.
++
++	# Join storage before materializing any persistent instance.
+ 	# ----------------------------------------------------------------------
+ 	def initialize(self):
+-		memory = o.services.Memory
++		path            = o.services.Memory.path
++		self._session   = self._RETAINED_PREFIX + uuid4().hex + '/'
++		self._snapshots = WeakValueDictionary()
++		admission       = os.open(path, os.O_RDONLY)
+ 
+-		self.refcounts = memory.zone('garbage/refcounts/')
+-		self.garbage   = memory.zone('garbage/items/')
++		try:
++			fcntl.flock(admission, fcntl.LOCK_EX)
++			self._lifetime = open(os.path.join(path, 'data.mdb'), 'rb')
+ 
+-		self.collect()
++			try:
++				fcntl.flock(self._lifetime, fcntl.LOCK_EX | fcntl.LOCK_NB)
++			except BlockingIOError:
++				fcntl.flock(self._lifetime, fcntl.LOCK_SH)
++			else:
++				try:
++					with o.services.Memory.write() as memory:
++						memory.unset_all('garbage/', ())
++						self.collect()
++				finally:
++					fcntl.flock(self._lifetime, fcntl.LOCK_SH)
++		finally:
++			os.close(admission)
+ 
+-	# Link holding edge
++	# Observe identity ownership without realizing any snapshot member.
+ 	# ----------------------------------------------------------------------
+-	def on_instance_link(self, instance):
+-		with o.services.Memory.write():
+-			self._on_instance_link(instance)
++	@staticmethod
++	def _get_ids(owner):
++		if isinstance(owner, o.T):
++			ids = (owner.id,)
++		elif isinstance(owner, dict):
++			ids = owner.keys() | set(owner.values())
++		else:
++			ids = owner
+ 
+-	# Link holding edge in active transaction
++		return ids
++
++	# Publish each identity at most once per runtime, before exposing its owner.
+ 	# ----------------------------------------------------------------------
+-	def _on_instance_link(self, instance):
+-		old_count = self.refcounts.get(instance.id, 0)
+-		count     = old_count + 1
++	def retain(self, owner):
++		if isinstance(owner, list):
++			result = self._SnapshotList(owner)
++		elif isinstance(owner, dict):
++			result = self._SnapshotDict(owner)
++		else:
++			result = owner
+ 
+-		self.refcounts.set(instance.id, count, instance.id)
+-		self.garbage.unset(instance.id, instance.id)
++		ids = self._get_ids(result)
+ 
+-		if old_count == 0:
+-			for key, n_proto, child in instance.__dependants__():
+-				self._on_instance_link(child)
++		if ids:
++			with o.services.Memory.write() as memory:
++				is_instance = isinstance(result, o.T)
++				late        = self._sweep is memory
+ 
+-	# Unlink holding edge
++				for identifier in ids:
++					proto = result.__proto__ if is_instance else memory.get(f'ids/{identifier}', None)
++
++					if proto is not None and memory.has(proto):
++						key = f'{self._session}{identifier}'
++
++						if late:
++							memory.failed = True
++							key += '/' + uuid4().hex
++
++						if not memory.has(key):
++							memory.set(key, [identifier], ())
++					elif not isinstance(result, set):
++						raise LookupError(f'Missing retained identity: {identifier}')
++
++				if not is_instance:
++					self._snapshots[id(result)] = result
++
++		return result
++
++	# Read stored instance identities without materializing wrappers.
+ 	# ----------------------------------------------------------------------
+-	def on_instance_unlink(self, instance):
+-		with o.services.Memory.write():
+-			self._on_instance_unlink(instance)
++	@staticmethod
++	def _get_records(memory):
++		return {
++			int(key.rsplit('/', 1)[1]): proto
++			for key, proto in memory.items('ids/')
++			if re.fullmatch(r'_[0-9]+', proto.rsplit('.', 1)[-1])
++		}
+ 
+-	# Unlink holding edge in active transaction
++	# Reclaim exactly the graph outside the union of existing owners.
+ 	# ----------------------------------------------------------------------
+-	def _on_instance_unlink(self, instance):
+-		old_count = self.refcounts.get(instance.id, 0)
+-		count     = max(old_count - 1, 0)
++	def collect(self):
++		with o.services.Memory.write() as memory:
++			records  = self._get_records(memory)
++			entities = o.services.Cache.entities
++			cached   = records.keys() & entities.keys()
+ 
+-		if count == 0:
+-			self.refcounts.unset(instance.id, instance.id)
+-			self.garbage.set(instance.id, instance.__proto__, instance.id)
++			if cached:
++				o.services.Cache.invalidate(cached)
++				evict = self._get_eviction()
+ 
+-			if old_count == 1:
+-				for key, n_proto, child in instance.__dependants__():
+-					self._on_instance_unlink(child)
+-		else:
+-			self.refcounts.set(instance.id, count, instance.id)
++				for identifier in cached:
++					evict(entities, identifier, records[identifier])
+ 
+-	# Collect garbage storage
++			self._sweep = memory
++
++			try:
++				records = self._get_records(memory)
++				roots   = records.keys() & entities.keys()
++
++				for snapshot in tuple(self._snapshots.values()):
++					roots.update(self._get_ids(snapshot))
++
++				roots.intersection_update(records)
++				pending = list(roots)
++				root_id = o.services.Id.hash(self._ROOT_PROTO)
++
++				for key, ids in list(memory.items(self._RETAINED_PREFIX)):
++					identifier = ids[0]
++
++					if key.startswith(self._session) and identifier not in roots:
++						memory.unset(key, ())
++					elif identifier in records:
++						pending.append(identifier)
++
++				if memory.has(self._ROOT_PROTO):
++					pending.append(root_id)
++				elif records:
++					raise LookupError('Cannot collect without a persistent root')
++
++				marked = set()
++
++				while pending:
++					identifier = pending.pop()
++
++					if identifier not in marked:
++						proto = records[identifier]
++
++						if memory.has(proto):
++							marked.add(identifier)
++							pending.extend(self._get_edges(memory, proto))
++							parent = memory.get(f'tree/parents/{identifier}', None)
++
++							if parent is not None:
++								pending.append(parent)
++						else:
++							raise LookupError(f'Live identity has no record: {identifier}')
++
++				removed = records.keys() - marked
++
++				for identifier in removed:
++					proto    = records[identifier]
++					class_id = o.services.Id.hash(proto.rsplit('.', 1)[0])
++					memory.unset(proto, (identifier, class_id))
++					memory.unset_all(f'{proto}.', identifier)
++					o.services.Id.unset(identifier)
++					memory.unset(f'tree/parents/{identifier}', identifier)
++					memory.unset(f'{self._ROOT_PROTO}.__auth__/{identifier}', (root_id, identifier))
++			finally:
++				self._sweep = None
++
++		return removed
++
++	# Decode durable holding edges without realizing entities.
+ 	# ----------------------------------------------------------------------
+-	def collect(self):
+-		with o.services.Memory.write():
+-			for id, proto in self.garbage.items():
+-				if o.TREE_MODE:
+-					o.services.Memory.unset(f'tree/parents/{id}', int(id))
++	@staticmethod
++	def _get_edges(memory, proto):
++		prefix = f'{proto}.'
+ 
+-				owner_id = (int(id), o.services.Id.hash(proto.rsplit('.', 1)[0]))
+-				o.services.Memory.unset(proto, owner_id)
+-				o.services.Memory.zone(f'{proto}.').clear()
++		for key, value in memory.items(prefix):
++			name = key[len(prefix):]
+ 
+-			self.clear()
++			if name == '__items__':
++				if isinstance(value, bytes):
++					if len(value) % 8 == 0:
++						for offset in range(0, len(value), 8):
++							yield int.from_bytes(value[offset:offset + 8], 'little')
++					else:
++						raise ValueError(f'Invalid collection storage: {proto}')
++				elif isinstance(value, dict):
++					yield from value.keys()
++					yield from value.values()
++				elif isinstance(value, list):
++					yield from value
++				else:
++					raise TypeError(f'Unknown collection representation: {proto}')
++			elif not name.startswith('_') and '.' not in name:
++				if type(value) is int:
++					yield value
++				else:
++					raise TypeError(f'Invalid holding edge: {key}')
+ 
+-	# Clear garbage storage
++	# Compile and load the native atomic release on first use.
+ 	# ----------------------------------------------------------------------
+-	def clear(self):
+-		self.garbage.clear(int(id) for id in self.garbage.keys())
++	def _get_eviction(self):
++		if self._evict is None:
++			compiler = shlex.split(sysconfig.get_config_var('LDSHARED'))
++			include  = sysconfig.get_path('include')
++			suffix   = sysconfig.get_config_var('EXT_SUFFIX')
++			source   = os.path.join(o.__path__, 'services', 'native_eviction.c')
++
++			with tempfile.TemporaryDirectory(prefix='o_native_eviction_') as directory:
++				path = os.path.join(directory, 'native_eviction' + suffix)
++				subprocess.run(
++					compiler + ['-I' + include, source, '-o', path],
++					capture_output = True,
++					text           = True,
++					check          = True,
++					timeout        = 60,
++				)
++				spec   = importlib.util.spec_from_file_location('native_eviction', path)
++				module = importlib.util.module_from_spec(spec)
++				spec.loader.exec_module(module)
++				self._evict = module.evict
++
++		return self._evict
+diff --git a/root/services/memory.py b/root/services/memory.py
+--- a/root/services/memory.py
++++ b/root/services/memory.py
+@@ -1,514 +1,568 @@
+ # ==============================================================================
+ # MEMORY SERVICE
+ # ==============================================================================
+ # Record changed owner IDs during writes; confirm after LMDB commits.
+ #
+ # RESPONSIBILITY BOUNDARIES:
+ # Owns: One LMDB environment and thread-local nested transaction batches.
+ # Delegates: Committed change delivery to ObjectChangeQueue.
+ # ==============================================================================
+ 
++import logging
+ import os
+ from threading import local
+ 
+ import lmdb
+ import msgpack
+ 
+ from almasi import o
+ UNDEFINED = o.Undefined
+ 
+ 
+ class MemoryBatch:
+ 
+-
++	_RETAINED_PREFIX = 'garbage/retained/'  # Snapshot obligations independent of application rollback.
+ 
+ 	# Create batch with lazily tracked rollback caches.
+ 	# ----------------------------------------------------------------------
+ 	def __init__(self, memory, write=True):
+ 		self.memory  = memory
+ 		self.write   = write
+ 		self.ctx     = None
+ 		self.tx      = None
+ 		self.depth   = 0
+ 		self.ids     = None
+ 		self.failed  = False
+ 		self.zones   = None
+ 		self.removed = None
+ 
+ 	# Join an existing transaction or open a new outer transaction.
+ 	# ----------------------------------------------------------------------
+ 	def __enter__(self):
+ 		if self.tx is None:
+-			self.ctx    = self.memory.env.begin(write=self.write)
+-			self.tx     = self.ctx.__enter__()
++			self.ctx = self.memory.env.begin(write=self.write)
++
++			try:
++				self.tx = self.memory.env.begin(write=True, parent=self.ctx) if self.write else self.ctx
++			except BaseException:
++				self.ctx.abort()
++				self.ctx = None
++				raise
++
+ 			self.ids    = [] if self.write else None
+ 			self.failed = False
+ 			self.zones  = None
+ 
+ 		self.depth += 1
+ 		return self
+ 
+ 	# Commit once, or roll back every change after any nested failure.
+ 	# Clear cached zone values whenever LMDB does not commit.
+ 	# ----------------------------------------------------------------------
+ 	def __exit__(self, exc_type, exc, tb):
+ 		self.depth -= 1
+ 
+ 		if exc_type is not None:
+ 			self.failed = True
+ 
+ 		if self.ctx is not None and self.depth == 0:
+ 			memory    = self.memory
+ 			aborted   = self.failed
+ 			committed = False
+ 			ids       = self.ids
++			zones     = self.zones
++			removed   = self.removed
+ 
+ 			try:
+-				if aborted:
+-					self.ctx.__exit__(RuntimeError, RuntimeError('Transaction aborted'), None)
++				if self.write:
++					if aborted:
++						retained = list(self.items(self._RETAINED_PREFIX))
++						self.tx.abort()
++
++						# The parent still excludes every competing writer during restoration.
++						# --------------------------------------------------------------
++						self.tx      = self.ctx
++						self.depth   = 1
++						self.failed  = False
++						self.ids     = []
++						self.zones   = None
++						self.removed = None
++
++						self._restore_retained(retained)
++						self._restore_cache(ids, zones, removed)
++
++						if self.failed:
++							raise RuntimeError('Lifetime restoration failed')
++
++					else:
++						self.tx.commit()
++						self.tx = self.ctx
++
++					self.ctx.commit()
+ 				else:
+ 					self.ctx.__exit__(exc_type, exc, tb)
+-					committed = exc_type is None
+-			finally:
+-				zones   = self.zones
+-				removed = self.removed
+ 
++				committed = not aborted
++			except BaseException:
++				if self.write:
++					# An uncertain native lifetime commit cannot return a live runtime.
++					# Ordinary application exceptions use the parent rollback above.
++					# --------------------------------------------------------------
++					logging.exception('Critical O lifetime transaction failure')
++					os._exit(1)
++				else:
++					raise
++			finally:
+ 				transactions = memory._transactions.__dict__
+ 
+ 				if self.write:
+ 					transactions['write'] = None
+ 				else:
+ 					transactions['read'] = None
+ 
+ 				self.ids     = None
+ 				self.failed  = False
+ 				self.zones   = None
+ 				self.removed = None
+ 				self.tx      = None
+ 				self.ctx     = None
+-
+-				if not committed and self.write:
+-					if zones is not None:
+-						for zone in zones:
+-							zone.cache.clear()
+-
+-						if ids is not None:
+-							ids.extend(zone.owner_id for zone in zones if zone.owner_id is not None)
+-
+-					if ids is None or ids or removed:
+-						o.services.Cache.restore(ids, removed)
++				self.depth   = 0
+ 
+ 
+ 			if committed and self.write and (ids is None or ids):
+ 				try:
+ 					memory.submit_changes(ids, is_local=True)
+ 				except Exception as error:
+ 					raise RuntimeError('LMDB committed; ObjectChangeQueue submission failed') from error
+ 
+ 			if aborted and exc_type is None:
+ 				raise RuntimeError('Transaction aborted after an earlier failure')
+ 
+ 		return False
+ 
++	# Keep obligations acquired during an aborted application write for surviving IDs.
++	# ----------------------------------------------------------------------
++	def _restore_retained(self, rows):
++		for key, ids in rows:
++			if self.get(key, None) != ids:
++				survivors = []
++
++				for identifier in ids:
++					proto = self.get(f'ids/{identifier}', None)
++
++					if proto is not None and self.has(proto):
++						survivors.append(identifier)
++
++				if survivors:
++					self.set(key, survivors, ())
++
++	# Restore the existing canonical cache after application data has rolled back.
++	# ----------------------------------------------------------------------
++	def _restore_cache(self, ids, zones, removed):
++		if zones is not None:
++			for zone in zones:
++				zone.cache.clear()
++
++			if ids is not None:
++				ids.extend(zone.owner_id for zone in zones if zone.owner_id is not None)
++
++		if ids is None or ids or removed:
++			o.services.Cache.restore(ids, removed)
++
+ 	# Track a zone only when another scope owns the open write transaction.
+ 	# ----------------------------------------------------------------------
+ 	def _track_zone(self, zone):
+ 		if self.zones is None:
+ 			self.zones = set()
+ 
+ 		self.zones.add(zone)
+ 
+ 	# Delegation
+ 	# ----------------------------------------------------------------------
+ 	def __getattr__(self, name):
+ 		return getattr(self.memory, name)
+ 
+ 
+ 	# Send every affected ID; each write operation owns its notification.
+ 	# ----------------------------------------------------------------------
+ 	def _notify(self, owner_id):
+ 		if owner_id is None:
+ 			self.ids = None
+ 		elif type(owner_id) is int:
+ 			if self.ids is not None:
+ 				self.ids.append(owner_id)
+ 		elif self.ids is not None:
+ 			self.ids.extend(owner_id)
+ 
+ 	# Store a value, aborting the transaction when a write or notification fails.
+ 	# ----------------------------------------------------------------------
+ 	def set(self, key, value, owner_id):
+ 		try:
+ 			memory = self.memory
++
+ 			self.tx.put(memory._key(key), memory.to_bytes(value))
+ 
+ 			self._notify(owner_id)
+ 		except Exception:
+ 			self.failed = True
+ 			raise
+ 
+ 	# Remove an existing key and report its changed owner.
+ 	# ----------------------------------------------------------------------
+ 	def unset(self, key, owner_id):
+ 		try:
+ 			deleted = self.tx.delete(self.memory._key(key))
+ 
+ 			if deleted:
+ 				self._notify(owner_id)
+ 		except Exception:
+ 			self.failed = True
+ 			raise
+ 
+ 	# Notify all known owners before deleting their stored prefix.
+ 	# ----------------------------------------------------------------------
+ 	def unset_all(self, key_prefix, owner_id):
+ 		try:
+ 			prefix = self.memory._key(key_prefix)
+ 			cursor = self.tx.cursor()
+ 			ok     = cursor.set_range(prefix)
+ 
+ 			if ok and cursor.key().startswith(prefix):
+ 				self._notify(owner_id)
+ 
+ 			while ok:
+ 				key = cursor.key()
+ 
+ 				if not key.startswith(prefix):
+ 					break
+ 
+ 				cursor.delete()
+ 				ok = cursor.set_range(prefix)
+ 		except Exception:
+ 			self.failed = True
+ 			raise
+ 
+ 	# Resolve stored value
+ 	# ----------------------------------------------------------------------
+ 	def get(self, key, default=UNDEFINED):
+ 		memory = self.memory
+ 		value  = default
+ 		data   = self.tx.get(memory._key(key))
+ 
+ 		if data is not None:
+ 			value = memory.from_bytes(data)
+ 
+ 		return value
+ 
+ 	# Check whether key exists
+ 	# ----------------------------------------------------------------------
+ 	def has(self, key):
+-		key_bytes = self.memory._key(key)
+-		result    = False
+-
+-		with self.tx.cursor() as cur:
+-			result = cur.set_key(key_bytes)
+-
+-		return result
++		return self.tx.get(self.memory._key(key)) is not None
+ 
+ 	# Iterate stored keys by prefix.
+ 	# ----------------------------------------------------------------------
+ 	def _pairs(self, prefix=''):
+ 		key      = self.memory._key(prefix)
+ 		cursor   = self.tx.cursor()
+ 		has_item = cursor.set_range(key) if key else cursor.first()
+ 
+ 		while has_item:
+ 			key_bytes = cursor.key()
+ 
+ 			if not key_bytes.startswith(key):
+ 				break
+ 
+ 			yield key_bytes.decode('utf-8'), cursor.value()
+ 			has_item = cursor.next()
+ 
+ 	# Iterate stored items by prefix
+ 	# ----------------------------------------------------------------------
+ 	def items(self, prefix=''):
+ 		decode = self.memory.from_bytes
+ 		for key, value_bytes in self._pairs(prefix):
+ 			yield key, decode(value_bytes)
+ 
+ 	# Iterate stored keys by prefix
+ 	# ----------------------------------------------------------------------
+ 	def keys(self, prefix=''):
+ 		for key, value in self._pairs(prefix):
+ 			yield key
+ 
+ 
+ class Zone:
+ 
+ 	# Constructor
+ 	# ----------------------------------------------------------------------
+ 	def __init__(self, prefix):
+ 		self.prefix   = prefix
+ 		self.cache    = {}
+ 		self.memory   = o.services.Memory
+ 		self.owner_id = None
+ 
+ 		if prefix.startswith('o.T.') and prefix.endswith('.'):
+ 			proto = prefix[:-1]
+ 
+ 			if proto.endswith('._'):
+ 				proto = proto[:-2]
+ 
+ 			self.owner_id = o.String.hash(proto, 15)
+ 
+ 	# Get memory key
+ 	# ----------------------------------------------------------------------
+ 	def _key(self, key):
+ 		return f'{self.prefix}{key}'
+ 
+ 	# Get value
+ 	# ----------------------------------------------------------------------
+ 	def get(self, key, default=UNDEFINED):
+ 		if key not in self.cache:
+ 			self.cache[key] = self.memory.get(self._key(key), UNDEFINED)
+ 
+ 		value = self.cache[key]
+ 
+ 		if value is UNDEFINED:
+ 			value = default
+ 
+ 		return value
+ 
+ 	# Check value
+ 	# ----------------------------------------------------------------------
+ 	def has(self, key):
+ 		if key not in self.cache:
+ 			self.cache[key] = self.memory.get(self._key(key), UNDEFINED)
+ 
+ 		return self.cache[key] is not UNDEFINED
+ 
+ 
+ 
+ 	# Store a zone value, preserving its cache through commit confirmation.
+ 	# ----------------------------------------------------------------------
+ 	def set(self, key, value=None, owner_id=None):
+ 		try:
+ 			with self.memory.write() as batch:
+ 				if batch.depth > 1:
+ 					batch._track_zone(self)
+ 
+ 				batch.set(self._key(key), value, self.owner_id if owner_id is None else owner_id)
+ 				self.cache[key] = value
+ 		except Exception:
+ 			self.cache.pop(key, None)
+ 			raise
+ 
+ 	# Remove a zone key; failed writes cannot leave a stale cached value.
+ 	# ----------------------------------------------------------------------
+ 	def unset(self, key, owner_id=None):
+ 		try:
+ 			with self.memory.write() as batch:
+ 				if batch.depth > 1:
+ 					batch._track_zone(self)
+ 
+ 				batch.unset(self._key(key), self.owner_id if owner_id is None else owner_id)
+ 				self.cache[key] = UNDEFINED
+ 		except Exception:
+ 			self.cache.pop(key, None)
+ 			raise
+ 
+ 	# Clear a zone prefix and discard cached reads of its former contents.
+ 	# ----------------------------------------------------------------------
+ 	def clear(self, owner_id=None):
+ 		try:
+ 			with self.memory.write() as batch:
+ 				if batch.depth > 1:
+ 					batch._track_zone(self)
+ 
+ 				batch.unset_all(self.prefix, self.owner_id if owner_id is None else owner_id)
+ 		finally:
+ 			self.cache.clear()
+ 
+ 	# Iterate zone items
+ 	# ----------------------------------------------------------------------
+ 	def items(self, prefix=''):
+ 		offset = len(self.prefix)
+ 
+ 		for key, value in self.memory.items(self._key(prefix)):
+ 			key = key[offset:]
+ 			self.cache[key] = value
+ 
+ 			yield key, value
+ 
+ 	# Iterate zone keys
+ 	# ----------------------------------------------------------------------
+ 	def keys(self, prefix=''):
+ 		offset = len(self.prefix)
+ 
+ 		for key in self.memory.keys(self._key(prefix)):
+ 			yield key[offset:]
+ 
+ 
+ class Memory(o.Singleton):
+ 
+ 	# ======================================================================
+ 	# CLASS PUBLIC METHODS
+ 	# ======================================================================
+ 
+ 	# Encode value into LMDB bytes
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def to_bytes(cls, value):
+ 		return msgpack.packb(value, use_bin_type=True)
+ 
+ 	# Decode LMDB bytes into value
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def from_bytes(cls, data):
+ 		return msgpack.unpackb(data, raw=False, strict_map_key=False)
+ 
+ 	# ======================================================================
+ 	# PRIVATE METHODS
+ 	# ======================================================================
+ 
+ 	# Encode key
+ 	# ----------------------------------------------------------------------
+ 	def _key(self, key):
+ 		return str(key).encode('utf-8')
+ 
+ 	# ======================================================================
+ 	# PUBLIC METHODS
+ 	# ======================================================================
+ 
+ 	# Open LMDB with the durability policy supplied by o.start().
+ 	# sync=False skips the commit-time disk flush; crashes may lose data.
+ 	# Use sync=True if committed data must survive an OS crash or power loss.
+ 	# ----------------------------------------------------------------------
+ 	def initialize(self, sync: bool = False):
+ 		path = os.path.realpath(os.path.join(o.__path__, o.DATA_DIR))
+ 
+ 		os.makedirs(os.path.dirname(path), exist_ok=True)
+ 
+ 		self.path = path
+ 		self.size = o.MEMORY_SIZE
+ 		self.env  = lmdb.open(
+ 			path,
+ 			create   = True,
+ 			lock     = True,
+ 			map_size = self.size,
+ 			max_dbs  = 1,
+ 			subdir   = True,
+ 			sync     = sync,
+ 		)
+ 
+ 		self._transactions  = local()
+ 		self.root_id        = o.String.hash('o.T', 15)
+ 		self.submit_changes = o.services.ObjectChangeQueue.submit
+ 
+ 	# Reuse the read batch of this thread or create its next transaction.
+ 	# ----------------------------------------------------------------------
+ 	def read(
+ 		self
+ 	):
+ 		transactions = self._transactions.__dict__
+ 		batch        = transactions.get('read')
+ 
+ 		if batch is None:
+ 			batch                = MemoryBatch(self, False)
+ 			transactions['read'] = batch
+ 
+ 		return batch
+ 	
+ 	# Reuse only this thread's write batch; LMDB serializes independent writers.
+ 	# ----------------------------------------------------------------------
+ 	def write(
+ 		self
+ 	):
+ 		transactions = self._transactions.__dict__
+ 		batch        = transactions.get('write')
+ 
+ 		if batch is None:
+ 			batch                 = MemoryBatch(self, True)
+ 			transactions['write'] = batch
+ 
+ 		return batch
+ 
+ 	# Retain the first removed canonical object until an open write finishes.
+ 	# ----------------------------------------------------------------------
+ 	def track_removal(
+ 		self,
+ 		entity,  # Canonical object that is about to leave the cache.
+ 	):
+ 		batch = self._transactions.__dict__.get('write')
+ 
+ 		if batch is not None and batch.tx is not None:
+ 			if batch.removed is None:
+ 				batch.removed = {}
+ 
+ 			batch.removed.setdefault(entity.id, entity)
+ 
+ 	# Get memory zone
+ 	# ----------------------------------------------------------------------
+ 	def zone(self, prefix):
+ 		return Zone(prefix)
+ 
+ 	# Store a value with its affected ID or iterable of IDs.
+ 	# None requests full invalidation for unknown owners.
+ 	# ----------------------------------------------------------------------
+ 	def set(self, key, value, owner_id):
+ 		with self.write() as batch:
+ 			batch.set(key, value, owner_id)
+ 
+ 	# Remove a key and notify its affected owners when present.
+ 	# ----------------------------------------------------------------------
+ 	def unset(self, key, owner_id):
+ 		with self.write() as batch:
+ 			batch.unset(key, owner_id)
+ 
+ 	# Delete a prefix; report every affected owner or None.
+ 	# ----------------------------------------------------------------------
+ 	def unset_all(self, key_prefix, owner_id):
+ 		with self.write() as batch:
+ 			batch.unset_all(key_prefix, owner_id)
+ 
+ 
+ 	# Resolve the current transaction's value, including pending writes.
+ 	# ----------------------------------------------------------------------
+ 	def get(self, key, default=UNDEFINED):
+ 		batch = self._transactions.__dict__.get('write')
+ 
+ 		if batch is not None and batch.tx is not None:
+ 			value = batch.get(key, default)
+ 		else:
+ 			with self.read() as batch:
+ 				value = batch.get(key, default)
+ 
+ 		return value
+ 
+ 	# Check existence against pending writes before committed storage.
+ 	# ----------------------------------------------------------------------
+ 	def has(self, key):
+ 		batch = self._transactions.__dict__.get('write')
+ 
+ 		if batch is not None and batch.tx is not None:
+ 			result = batch.has(key)
+ 		else:
+ 			with self.read() as batch:
+ 				result = batch.has(key)
+ 
+ 		return result
+ 
+ 	# Iterate stored items with read-your-writes consistency.
+ 	# ----------------------------------------------------------------------
+ 	def items(self, prefix=''):
+ 		batch = self._transactions.__dict__.get('write')
+ 
+ 		if batch is not None and batch.tx is not None:
+ 			yield from batch.items(prefix)
+ 		else:
+ 			with self.read() as batch:
+ 				yield from batch.items(prefix)
+ 
+ 	# Iterate stored keys with read-your-writes consistency.
+ 	# ----------------------------------------------------------------------
+ 	def keys(self, prefix=''):
+ 		batch = self._transactions.__dict__.get('write')
+ 
+ 		if batch is not None and batch.tx is not None:
+ 			yield from batch.keys(prefix)
+ 		else:
+ 			with self.read() as batch:
+ 				yield from batch.keys(prefix)
+ 
+diff --git a/root/services/cache.py b/root/services/cache.py
+--- a/root/services/cache.py
++++ b/root/services/cache.py
+@@ -1,136 +1,146 @@
+ # ==============================================================================
+ # CACHE SERVICE
+ # ==============================================================================
+ # Track loaded entities and annotation mappings in one runtime-owned registry.
+ # ==============================================================================
+ 
+ from almasi import o
+ class Cache(o.Singleton):
+ 
+ 	# ======================================================================
+ 	# PUBLIC METHODS
+ 	# ======================================================================
+ 
+ 	# Create both registries before ontology classes begin loading.
+ 	# ----------------------------------------------------------------------
+ 	def initialize(self):
+ 		self.entities = {}
+ 		self.cast_map = {
+ 			int        : 'o.T.Atom.Int',
+ 			float      : 'o.T.Atom.Float',
+ 			bool       : 'o.T.Atom.Bool',
+ 			str        : 'o.T.Atom.Str',
+ 			bytes      : 'o.T.Atom.Bytes',
+ 			type(None) : 'o.T.Atom.Null',
+ 			list       : 'o.T.List',
+ 			dict       : 'o.T.Dict',
+ 		}
+ 
+ 	# Register a class or instance using both its id and proto.
+ 	# ----------------------------------------------------------------------
+ 	def register(self, entity):
+ 		if entity.id not in self.entities:
+ 			if isinstance(entity, type):
+ 				if '__annotation__' in entity.__dict__:
+ 					annotation = entity.__annotation__.annotation
+ 
+ 					if annotation not in self.cast_map:
+ 						self.cast_map[annotation] = entity.__proto__
+ 					else:
+ 						other_proto = self.cast_map[annotation]
+ 
+ 						if other_proto != entity.__proto__:
+ 							raise TypeError(f'Annotation `{annotation}` is already defined in `{other_proto}`')
+ 
+-			self.entities[entity.id]        = entity
+-			self.entities[entity.__proto__] = entity
++				self.entities[entity.id]        = entity
++				self.entities[entity.__proto__] = entity
++			else:
++				identifier = entity.id
++				proto      = entity.__proto__
+ 
++				with o.services.Memory.write():
++					if identifier not in self.entities:
++						o.services.Garbage.retain(entity)
++
++						self.entities[identifier] = entity
++						self.entities[proto]      = entity
++
+ 	# Invalidate selected owners, or the entire ontology for None.
+ 	# ----------------------------------------------------------------------
+ 	def invalidate(self, ids):
+ 		if ids is None:
+ 			entities = (entity for id, entity in tuple(self.entities.items()) if isinstance(id, int))
+ 		else:
+ 			entities = (self.entities.get(id) for id in ids)
+ 
+ 		# Dictionary indexes depend on other entities' restored values.
+ 		# ----------------------------------------------------------------------
+ 		dicts = []
+ 
+ 		for entity in entities:
+ 			if isinstance(entity, type):
+ 				type(entity).__invalidate__(entity)
+ 			elif isinstance(entity, o.Dict):
+ 				dicts.append(entity)
+ 			elif entity is not None:
+ 				entity.__invalidate__()
+ 
+ 		for entity in dicts:
+ 			entity.__invalidate__()
+ 
+ 	# Restore canonical identities and reload affected committed values.
+ 	# ----------------------------------------------------------------------
+ 	def restore(
+ 		self,
+ 		ids,      # Affected owners, or None for the entire cache.
+ 		removed,  # Original canonical objects removed during the write.
+ 	):
+ 		memory  = o.services.Memory
+ 		removed = {} if removed is None else removed
+ 		ids     = {id for id in self.entities if type(id) is int} if ids is None else set(ids)
+ 		ids.update(removed)
+ 
+ 		restore = []
+ 
+ 		with memory.read():
+ 			for id in ids:
+ 				current = self.entities.get(id)
+ 				entity  = removed.get(id, current)
+ 
+ 				if entity is not None and not memory.has(entity.__proto__):
+ 					entity = None
+ 
+ 				if current is not entity:
+ 					if current is not None:
+ 						self.unregister(current)
+ 
+ 					if entity is not None:
+ 						restore.append(entity)
+ 
+ 		for entity in restore:
+ 			self.register(entity)
+ 
+ 		self.invalidate(ids)
+ 
+ 	# Invalidate all cached objects without replacing their identities.
+ 	# ----------------------------------------------------------------------
+ 	def invalidate_all(self):
+ 		self.invalidate(None)
+ 
+ 	# Unregister both lookup keys and the annotation belonging to a class.
+ 	# ----------------------------------------------------------------------
+ 	def unregister(self, entity):
+ 		if entity.id in self.entities:
+ 			o.services.Memory.track_removal(self.entities[entity.id])
+ 
+ 			if isinstance(entity, type):
+ 				if '__annotation__' in entity.__dict__:
+ 					annotation = entity.__annotation__.annotation
+ 
+ 					if annotation in self.cast_map:
+ 						if self.cast_map[annotation] == entity.__proto__:
+ 							del self.cast_map[annotation]
+ 
+ 			del self.entities[entity.id]
+ 			del self.entities[entity.__proto__]
+ 
+ 	# Replace a class with its successor, restoring the original on failure.
+ 	# ----------------------------------------------------------------------
+ 	def replace(self, old, new):
+ 		self.unregister(old)
+ 
+ 		try:
+ 			self.register(new)
+ 		except BaseException:
+ 			self.register(old)
+ 			raise
+diff --git a/root/services/native_eviction.c b/root/services/native_eviction.c
+new file mode 100644
+--- /dev/null
++++ b/root/services/native_eviction.c
+@@ -0,0 +1,70 @@
++/*
++ * Atomic CPython cache release; the two exact primitive aliases are detached
++ * only when they own the last two strong references. The returned tuple
++ * holds the wrapper until its durable membership has been retired.
++ */
++#define PY_SSIZE_T_CLEAN
++#include <Python.h>
++
++#ifdef Py_GIL_DISABLED
++#error This primitive requires GIL-enabled CPython
++#endif
++
++static PyObject *evict(PyObject *self, PyObject *args) {
++	PyObject *cache, *id, *proto;
++
++	if (!PyArg_ParseTuple(args, "OOO", &cache, &id, &proto))
++		return NULL;
++
++	if (!PyDict_CheckExact(cache) || !PyLong_CheckExact(id) ||
++	    !PyUnicode_CheckExact(proto)) {
++		PyErr_SetString(PyExc_TypeError, "Expected dict, int and str");
++		return NULL;
++	}
++
++	/* Allocation may run cyclic GC, so allocate before checking aliases. */
++	PyObject *released = PyTuple_New(1);
++	if (!released)
++		return NULL;
++
++	PyObject *value = PyDict_GetItemWithError(cache, id);
++	if (!value || PyDict_GetItemWithError(cache, proto) != value) {
++		Py_DECREF(released);
++		if (PyErr_Occurred())
++			return NULL;
++		Py_RETURN_FALSE;
++	}
++
++	if (PyType_Check(value) || Py_TYPE(value)->tp_finalize ||
++	    Py_TYPE(value)->tp_del || Py_REFCNT(value) != 2 ||
++	    (Py_TYPE(value)->tp_weaklistoffset &&
++	     *PyObject_GET_WEAKREFS_LISTPTR(value))) {
++		Py_DECREF(released);
++		Py_RETURN_FALSE;
++	}
++
++	/* No allocation, Python callback or GIL release between admission
++	 * and alias deletion. Keep deallocation outside the ownership transfer. */
++	Py_INCREF(value);
++	PyTuple_SET_ITEM(released, 0, value);
++
++	if (PyDict_DelItem(cache, id) < 0 || PyDict_DelItem(cache, proto) < 0) {
++		Py_DECREF(released);
++		return NULL;
++	}
++
++	return released;
++}
++
++static PyMethodDef methods[] = {
++	{"evict", evict, METH_VARARGS, "Detach a cache-exclusive wrapper."},
++	{NULL, NULL, 0, NULL}
++};
++
++static struct PyModuleDef module = {
++	PyModuleDef_HEAD_INIT, "native_eviction", NULL, -1, methods
++};
++
++PyMODINIT_FUNC PyInit_native_eviction(void) {
++	return PyModule_Create(&module);
++}

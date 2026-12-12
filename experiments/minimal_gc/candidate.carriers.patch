@@ -1,0 +1,2394 @@
+diff --git a/root/list.py b/root/list.py
+--- a/root/list.py
++++ b/root/list.py
+@@ -1,175 +1,177 @@
+ # ==============================================================================
+ # LIST
+ # ==============================================================================
+ # Implement persistent list behavior for ontology entities.
+ # ==============================================================================
+ 
+ from collections import Counter
+ 
+ from almasi import o
+ UNDEFINED = o.Undefined
+ ENDIAN = 'little'
+ 
+ 
+ class List(o.T):
+ 	__annotation__ = list
+ 
+ 	# Initialize list
+ 	# ----------------------------------------------------------------------
+ 	def __init__(self, value=UNDEFINED):
+ 		if value is UNDEFINED:
+ 			value = []
+ 
+ 		self.__cast_in__(value)
+ 
+ 	# Read list instance
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def __read__(cls, version):
+ 		self = super().__read__(version)
+ 
+ 		self.__load_items__()
+ 
+ 		return self
+ 
+ 	# Get list item
+ 	# ----------------------------------------------------------------------
+ 	def __getitem__(self, index):
+ 		o.Timer.start('o.List.__getitem__')
+ 
+-		value = o.services.Entity.value(self.__items__[index])
++		items = self.__items__
++		value = o.services.Entity.value(items[index])
+ 
+ 		o.Timer.stop('o.List.__getitem__')
+ 		return value
+ 
+ 	# Set list item
+ 	# ----------------------------------------------------------------------
+ 	def __setitem__(self, index, value):
+ 		o.Timer.start('o.List.__setitem__')
+ 
+ 		item_type = o.T if self.__class__.__annotation__.value is None else o.TMeta.__embody__(self.__class__.__annotation__.value.annotation)
+ 
+ 		with o.services.Memory.write():
+ 			old_id = self.__items__[index]
+ 			child  = o.services.Entity.cast(item_type, value)
+ 
+ 			if old_id != child.id:
+ 				self.__link__(child)
+ 				self.__unlink__(o.services.Entity.get(old_id))
+ 
+ 			items        = list(self.__items__)
+ 			items[index] = child.id
+ 			self.__save_items__(items)
+ 
+ 		o.Timer.stop('o.List.__setitem__')
+ 
+ 	# Delete list item
+ 	# ----------------------------------------------------------------------
+ 	def __delitem__(self, index):
+ 		with o.services.Memory.write():
+ 			self.__unlink__(o.services.Entity.get(self.__items__[index]))
+ 			items = list(self.__items__)
+ 			del items[index]
+ 			self.__save_items__(items)
+ 
+ 	# Get list length
+ 	# ----------------------------------------------------------------------
+ 	def __len__(self):
+ 		return len(self.__items__)
+ 
+ 	# Iterate list values
+ 	# ----------------------------------------------------------------------
+ 	def __iter__(self):
+ 		for item_id in self.__items__:
+ 			yield o.services.Entity.value(item_id)
+ 
+ 	# Get retained dependants
+ 	# ----------------------------------------------------------------------
+ 	def __dependants__(self, path=None):
+ 		path = self.__proto__ if path is None else path
+ 
+ 		for key, child_path, child in super().__dependants__(path):
+ 			yield key, child_path, child
+ 
+ 		for index, item_id in enumerate(self.__items__):
+ 			yield index, f'{path}[{index}]', o.services.Entity.get(item_id)
+ 
+ 	# Cast to list
+ 	# ----------------------------------------------------------------------
+ 	def __cast_out__(self):
+ 		return list(self)
+ 
+ 	# Cast visible list into entity
+ 	# ----------------------------------------------------------------------
+ 	def __cast_in__(self, value):
+ 		new_children = []
+ 		additions    = []
+ 		remaining    = Counter(self.__dict__.get('__items__', []))
+ 		item_type    = o.T if self.__class__.__annotation__.value is None else o.TMeta.__embody__(self.__class__.__annotation__.value.annotation)
+ 
+ 		with o.services.Memory.write():
+ 			for item in value:
+ 				child = o.services.Entity.cast(item_type, item)
+ 				new_children.append(child)
+ 
+ 			for child in new_children:
+ 				if remaining[child.id] > 0:
+ 					remaining[child.id] -= 1
+ 				else:
+ 					additions.append(child)
+ 
+ 			if o.TREE_MODE:
+ 				pending = set()
+ 
+ 				for child in additions:
+ 					self.__link__(child, check_only=True, pending=pending)
+ 
+ 			for child in additions:
+ 				self.__link__(child)
+ 
+ 			for old_id, count in remaining.items():
+ 				for _ in range(count):
+ 					self.__unlink__(o.services.Entity.get(old_id))
+ 
+ 			self.__save_items__([child.id for child in new_children])
+ 
+ 	# Save list ids
+ 	# ----------------------------------------------------------------------
+ 	def __save_items__(self, items):
+ 		buffer = bytearray()
+ 
+ 		for item in items:
+ 			buffer.extend(item.to_bytes(8, ENDIAN))
+ 
+-		object.__setattr__(self, '__items__', list(items))
+ 		self.__zone__.set('__items__', bytes(buffer))
++		object.__setattr__(self, '__items__', o.services.Garbage.retain(items))
+ 
+ 	# Load list ids
+ 	# ----------------------------------------------------------------------
+ 	def __load_items__(self):
+-		value = self.__zone__.get('__items__', b'')
+-		items = []
++		with o.services.Memory.write() as memory:
++			value = memory.get(f'{self.__proto__}.__items__', b'')
++			items = []
+ 
+-		if isinstance(value, list):
+-			items = value
+-		else:
+-			for i in range(0, len(value), 8):
+-				items.append(int.from_bytes(value[i:i + 8], ENDIAN))
++			if isinstance(value, list):
++				items = value
++			else:
++				for i in range(0, len(value), 8):
++					items.append(int.from_bytes(value[i:i + 8], ENDIAN))
+ 
+-		object.__setattr__(self, '__items__', items)
++			object.__setattr__(self, '__items__', o.services.Garbage.retain(items))
+ 
+ 	# ======================================================================
+ 	# PUBLIC METHODS
+ 	# ======================================================================
+ 
+ 	# Append list item
+ 	# ----------------------------------------------------------------------
+ 	def append(self, value):
+ 		item_type = o.T if self.__class__.__annotation__.value is None else o.TMeta.__embody__(self.__class__.__annotation__.value.annotation)
+ 
+ 		with o.services.Memory.write():
+ 			child = o.services.Entity.cast(item_type, value)
+ 			self.__link__(child)
+ 			items = list(self.__items__)
+ 			items.append(child.id)
+ 			self.__save_items__(items)
+diff --git a/root/dict.py b/root/dict.py
+--- a/root/dict.py
++++ b/root/dict.py
+@@ -1,266 +1,268 @@
+ # ==============================================================================
+ # DICT
+ # ==============================================================================
+ # Implement persistent dictionary behavior for ontology entities.
+ # ==============================================================================
+ 
+ from collections import Counter
+ 
+ from almasi import o
+ UNDEFINED = o.Undefined
+ ENDIAN    = 'little'
+ 
+ 
+ class Dict(o.T):
+ 	__annotation__ = dict
+ 
+ 	# Get key id
+ 	# ----------------------------------------------------------------------
+ 	def _key_id(self, key):
+ 		key_id = key
+ 
+ 		if isinstance(key, o.T):
+ 			if key.__class__.__is_atom__:
+ 				key_id = key.__value__
+ 			else:
+ 				key_id = key.id
+ 
+ 		return key_id
+ 
+ 	# Resolve item key id
+ 	# ----------------------------------------------------------------------
+ 	def _item_key_id(self, key):
+ 		o.Timer.start('o.Dict._key_id')
+ 		key_id = self.__key_ids__.get(self._key_id(key), UNDEFINED)
+ 
+ 		o.Timer.stop('o.Dict._key_id')
+ 		return key_id
+ 
+ 	# Initialize dict
+ 	# ----------------------------------------------------------------------
+ 	def __init__(self, value=UNDEFINED):
+ 		if value is UNDEFINED:
+ 			value = {}
+ 
+ 		self.__cast_in__(value)
+ 
+ 	# Read dict instance
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def __read__(cls, version):
+ 		self = super().__read__(version)
+ 
+ 		self.__load_items__()
+ 
+ 		return self
+ 
+ 	# Save dict ids
+ 	# ----------------------------------------------------------------------
+ 	def __save_items__(self, items):
+ 		buffer = bytearray()
+ 
+ 		for key_id, value_id in items.items():
+ 			buffer.extend(key_id.to_bytes(8, ENDIAN))
+ 			buffer.extend(value_id.to_bytes(8, ENDIAN))
+ 
+-		object.__setattr__(self, '__items__', dict(items))
+ 		self.__zone__.set('__items__', bytes(buffer))
++		object.__setattr__(self, '__items__', o.services.Garbage.retain(items))
+ 
+ 	# Load dict ids
+ 	# ----------------------------------------------------------------------
+ 	def __load_items__(self):
+-		value   = self.__zone__.get('__items__', b'')
+-		items   = {}
+-		key_ids = {}
++		with o.services.Memory.write() as memory:
++			value   = memory.get(f'{self.__proto__}.__items__', b'')
++			items   = {}
++			key_ids = {}
+ 
+-		if isinstance(value, dict):
+-			items = value
+-		else:
+-			for i in range(0, len(value), 16):
+-				key_id   = int.from_bytes(value[i:i + 8], ENDIAN)
+-				value_id = int.from_bytes(value[i + 8:i + 16], ENDIAN)
+-				items[key_id] = value_id
++			if isinstance(value, dict):
++				items = value
++			else:
++				for i in range(0, len(value), 16):
++					key_id   = int.from_bytes(value[i:i + 8], ENDIAN)
++					value_id = int.from_bytes(value[i + 8:i + 16], ENDIAN)
++					items[key_id] = value_id
+ 
+-		for key_id in items:
+-			key_ids[self._key_id(o.services.Entity.get(key_id))] = key_id
++			for key_id in items:
++				key_ids[self._key_id(o.services.Entity.get(key_id))] = key_id
+ 
+-		object.__setattr__(self, '__items__', items)
+-		object.__setattr__(self, '__key_ids__', key_ids)
++			object.__setattr__(self, '__items__', o.services.Garbage.retain(items))
++			object.__setattr__(self, '__key_ids__', key_ids)
+ 
+ 	# Get dict item
+ 	# ----------------------------------------------------------------------
+ 	def __getitem__(self, key):
+ 		o.Timer.start('o.Dict.__getitem__')
+ 
+ 		value    = UNDEFINED
++		items    = self.__items__
+ 		key_id   = self._item_key_id(key)
+-		value_id = self.__items__.get(key_id, UNDEFINED)
++		value_id = items.get(key_id, UNDEFINED)
+ 
+ 		if value_id is not UNDEFINED:
+ 			value = o.services.Entity.value(value_id)
+ 
+ 		if value is UNDEFINED:
+ 			raise KeyError(key)
+ 
+ 		o.Timer.stop('o.Dict.__getitem__')
+ 		return value
+ 
+ 	# Set dict item
+ 	# ----------------------------------------------------------------------
+ 	def __setitem__(self, key, value):
+ 		o.Timer.start('o.Dict.__setitem__')
+ 
+ 		key_type   = o.T if self.__class__.__annotation__.key is None else o.TMeta.__embody__(self.__class__.__annotation__.key.annotation)
+ 		value_type = o.T if self.__class__.__annotation__.value is None else o.TMeta.__embody__(self.__class__.__annotation__.value.annotation)
+ 
+ 		with o.services.Memory.write():
+ 			key_id    = self._item_key_id(key)
+ 			key_child = UNDEFINED
+ 
+ 			if key_id is UNDEFINED:
+ 				key_child = o.services.Entity.cast(key_type, key)
+ 				key_id    = self._item_key_id(key_child)
+ 
+ 			value_child  = o.services.Entity.cast(value_type, value)
+ 			old_value_id = UNDEFINED
+ 			items        = dict(self.__items__)
+ 
+ 			if key_id is not UNDEFINED:
+ 				old_value_id = items[key_id]
+ 
+ 			# Only a new key adds two edges that require prevalidation together.
+ 			if o.TREE_MODE and key_id is UNDEFINED:
+ 				pending = set()
+ 				self.__link__(key_child, check_only=True, pending=pending)
+ 				self.__link__(value_child, check_only=True, pending=pending)
+ 
+ 			if key_id is UNDEFINED:
+ 				self.__link__(key_child)
+ 				key_id = key_child.id
+ 
+ 			if old_value_id != value_child.id:
+ 				self.__link__(value_child)
+ 
+ 				if old_value_id is not UNDEFINED:
+ 					self.__unlink__(o.services.Entity.get(old_value_id))
+ 
+ 			items[key_id] = value_child.id
+ 			self.__save_items__(items)
+ 
+ 			if old_value_id is UNDEFINED:
+ 				self.__key_ids__[self._key_id(key_child)] = key_id
+ 
+ 		o.Timer.stop('o.Dict.__setitem__')
+ 
+ 	# Delete dict item
+ 	# ----------------------------------------------------------------------
+ 	def __delitem__(self, key):
+ 		key_id = self._item_key_id(key)
+ 
+ 		if key_id in self.__items__:
+ 			with o.services.Memory.write():
+ 				self.__unlink__(o.services.Entity.get(key_id))
+ 				self.__unlink__(o.services.Entity.get(self.__items__[key_id]))
+ 				items = dict(self.__items__)
+ 				del items[key_id]
+ 				self.__save_items__(items)
+ 				del self.__key_ids__[self._key_id(key)]
+ 		else:
+ 			raise KeyError(key)
+ 
+ 	# Check dict key
+ 	# ----------------------------------------------------------------------
+ 	def __contains__(self, key):
+ 		return self._item_key_id(key) is not UNDEFINED
+ 
+ 	# Get dict length
+ 	# ----------------------------------------------------------------------
+ 	def __len__(self):
+ 		return len(self.__items__)
+ 	
+ 	# Get retained dependants
+ 	# ----------------------------------------------------------------------
+ 	def __dependants__(self, path=None):
+ 		path = self.__proto__ if path is None else path
+ 
+ 		for key, child_path, child in super().__dependants__(path):
+ 			yield key, child_path, child
+ 
+ 		for key_id, value_id in self.__items__.items():
+ 			key        = o.services.Entity.value(key_id)
+ 			child_path = f'{path}[{repr(key)}]'
+ 			yield key, child_path, o.services.Entity.get(value_id)
+ 
+ 	# Cast to dict
+ 	# ----------------------------------------------------------------------
+ 	def __cast_out__(self):
+ 		return dict(self.items())
+ 
+ 	# Cast visible dict into entity
+ 	# ----------------------------------------------------------------------
+ 	def __cast_in__(self, value):
+ 		new_items   = {}
+ 		key_ids     = {}
+ 		children    = []
+ 		additions   = []
+ 		old_items   = self.__dict__.get('__items__', {})
+ 		remaining   = Counter(list(old_items.keys()) + list(old_items.values()))
+ 		key_type    = o.T if self.__class__.__annotation__.key is None else o.TMeta.__embody__(self.__class__.__annotation__.key.annotation)
+ 		value_type  = o.T if self.__class__.__annotation__.value is None else o.TMeta.__embody__(self.__class__.__annotation__.value.annotation)
+ 
+ 		with o.services.Memory.write():
+ 			for key, item in value.items():
+ 				key_child   = o.services.Entity.cast(key_type, key)
+ 				value_child = o.services.Entity.cast(value_type, item)
+ 
+ 				children.extend((key_child, value_child))
+ 				new_items[key_child.id] = value_child.id
+ 				key_ids[self._key_id(key_child)] = key_child.id
+ 
+ 			for child in children:
+ 				if remaining[child.id] > 0:
+ 					remaining[child.id] -= 1
+ 				else:
+ 					additions.append(child)
+ 
+ 			if o.TREE_MODE:
+ 				pending = set()
+ 
+ 				for child in additions:
+ 					self.__link__(child, check_only=True, pending=pending)
+ 
+ 			for child in additions:
+ 				self.__link__(child)
+ 
+ 			for old_id, count in remaining.items():
+ 				for _ in range(count):
+ 					self.__unlink__(o.services.Entity.get(old_id))
+ 
+ 			self.__save_items__(new_items)
+ 
+ 		object.__setattr__(self, '__key_ids__', key_ids)
+ 
+ 	# ======================================================================
+ 	# PUBLIC METHODS
+ 	# ======================================================================
+ 
+ 	# Iterate keys without realizing the corresponding values.
+ 	# ----------------------------------------------------------------------
+ 	def keys(self):
+ 		for key_id in self.__items__:
+ 			yield o.services.Entity.value(key_id)
+ 
+ 	# Iterate dict items
+ 	# ----------------------------------------------------------------------
+ 	def items(self):
+ 		for key_id, value_id in self.__items__.items():
+ 			key   = o.services.Entity.value(key_id)
+ 			value = o.services.Entity.value(value_id)
+ 
+ 			yield key, value
+ 
+ 	# Update dict items
+ 	# ----------------------------------------------------------------------
+ 	def update(self, items):
+ 		for key, value in items.items():
+ 			self[key] = value
+diff --git a/root/selection.py b/root/selection.py
+--- a/root/selection.py
++++ b/root/selection.py
+@@ -1,116 +1,119 @@
+ # ==============================================================================
+ # SELECTION
+ # ==============================================================================
+ # PURPOSE:
+ # Retain selected ontology identities for repeated filtering and traversal.
+ #
+ # RESPONSIBILITY BOUNDARIES:
+ # Owns: Materialized membership and deterministic filtering.
+ # Delegates: Type discovery and entity resolution to O, predicates to Python.
+ # ==============================================================================
+ 
+ from almasi import a, o
+ 
+ 
+ class Selection(o.Module):
+ 
+ 	_members = None  # Private captured identities, never mutated after construction.
+ 
+ 	# ======================================================================
+ 	# FRAMEWORK METHODS
+ 	# ======================================================================
+ 
+ 	# Capture the union of the supplied candidate identities.
+ 	# ----------------------------------------------------------------------
+ 	def __init__(
+ 		self,
+ 		*candidates  # O types, nodes, IDs, selections or iterables of nodes/IDs.
+ 	):
+-		ids = set()
++		with o.services.Memory.write():
++			ids = set()
+ 
+-		for candidate in candidates:
+-			if isinstance(candidate, o.TMeta):
+-				ids.update(node.id for node in candidate)
+-			elif isinstance(candidate, o.Selection):
+-				ids.update(candidate.ids)
+-			elif isinstance(candidate, o.T) or type(candidate) is int:
+-				ids.add(self._get_id(candidate))
+-			elif not isinstance(candidate, (str, bytes, type, o.Module)):
+-				for node in candidate:
+-					ids.add(self._get_id(node))
+-			else:
+-				raise TypeError('Expected O selection candidates')
++			for candidate in candidates:
++				if isinstance(candidate, o.TMeta):
++					ids.update(node.id for node in candidate)
++				elif isinstance(candidate, o.Selection):
++					ids.update(candidate.ids)
++				elif isinstance(candidate, o.T) or type(candidate) is int:
++					ids.add(self._get_id(candidate))
++				elif not isinstance(candidate, (str, bytes, type, o.Module)):
++					for node in candidate:
++						ids.add(self._get_id(node))
++				else:
++					raise TypeError('Expected O selection candidates')
+ 
+-		self._members = ids
++			self._members = o.services.Garbage.retain(ids)
+ 
+ 	# Resolve the original entities without retaining a second object cache.
+ 	# ----------------------------------------------------------------------
+ 	def __iter__(self):
+ 		for node_id in self.ids:
+ 			node = o.services.Entity.get(node_id) if o.services.Entity.exists(node_id) else o.Undefined
+ 
+ 			if node is not o.Undefined:
+ 				yield node
+ 			else:
+ 				raise LookupError(f'Selected node is missing: {node_id}')
+ 
+ 	# Report the number of captured identities without resolving entities.
+ 	# ----------------------------------------------------------------------
+ 	def __len__(self):
+ 		return len(self._members)
+ 
+ 	# ======================================================================
+ 	# PRIVATE METHODS
+ 	# ======================================================================
+ 
+ 	# Validate identities against this selection's ontology.
+ 	# ----------------------------------------------------------------------
+ 	def _get_id(self, node):
+ 		if isinstance(node, (o.T, o.TMeta)) or type(node) is int:
+ 			node_id = node if type(node) is int else node.id
+ 
+-			if o.services.Entity.exists(node_id):
++			proto = o.services.Memory.get(f'ids/{node_id}', None)
++
++			if proto is not None and o.services.Entity.exists(node_id) and o.services.Memory.has(proto):
+ 				result = node_id
+ 			else:
+ 				raise LookupError(f'Selected node is missing: {node_id}')
+ 		else:
+ 			raise TypeError('Expected an O node or integer ID from this ontology')
+ 
+ 		return result
+ 
+ 	# Retain validated identities in the representation owned by this selection.
+ 	# ----------------------------------------------------------------------
+ 	def _retain(self, ids):
+-		return set(ids)
++		return o.services.Garbage.retain(set(ids))
+ 
+ 	# ======================================================================
+ 	# PUBLIC METHODS
+ 	# ======================================================================
+ 
+ 	# Traverse captured identities without exposing the membership container.
+ 	# ----------------------------------------------------------------------
+ 	@property
+ 	def ids(self):
+ 		return iter(self._members)
+ 
+ 	# Traverse original ontology entities through the native iterator.
+ 	# ----------------------------------------------------------------------
+ 	@property
+ 	def nodes(self):
+ 		return iter(self)
+ 
+ 	# Observe the selected identities through an independent Core Resource.
+ 	# ----------------------------------------------------------------------
+ 	def to_resource(self):
+ 		return a.Resource(self.ids)
+ 
+ 	# Retain matching identities without changing the input selection.
+ 	# ----------------------------------------------------------------------
+ 	def filter(
+ 		self,
+ 		predicate  # Python callable receiving each selected O node.
+ 	):
+ 		result = type(self)()
+ 		result._members = self._retain(self._get_id(node) for node in self if predicate(node))
+ 
+ 		return result
+diff --git a/root/t.py b/root/t.py
+--- a/root/t.py
++++ b/root/t.py
+@@ -1,437 +1,438 @@
+ # ==============================================================================
+ # T
+ # ==============================================================================
+ # Define the persistent root class and instance lifecycle.
+ # ==============================================================================
+ 
+ import os
+ import json
+ 
+ from almasi import o
+ UNDEFINED = o.Undefined
+ 
+ 
+ class T(o.TReloadableModule, metaclass=o.TMeta):
+ 	__is_atom__ = False
+ 	description = o.F(
+ 		str,
+ 		'Semantic search description of the situation this node represents',
+ 		default = '',
+ 	)
+ 
+ 	# String representation
+ 	# ----------------------------------------------------------------------
+ 	def __repr__(self):
+ 		text = self.__class__.__name__
+ 
+ 		if '__proto__' in self.__dict__:
+ 			text = self.__proto__
+ 
+ 		return f'<Module \'{text}\'>'
+ 
+ 	# Create new instance
+ 	# ----------------------------------------------------------------------
+ 	def __new__(cls, __value__=UNDEFINED, **kwargs):
+ 		o.Timer.start('o.T.__new__')
+ 		
+ 		sub_cls = cls
+ 		self    = UNDEFINED
+ 
+ 		if isinstance(__value__, o.T) and (cls is o.T or isinstance(__value__, cls)):
+ 			self = __value__
+ 
+ 		if self is UNDEFINED:
+ 			if isinstance(__value__, o.T):
+ 				__value__ = __value__.to_data()
+ 
+ 			if __value__ is not UNDEFINED:
+ 				# o.T
+ 				# - - - - - - - - - - - - - - - - - -
+ 				if cls is o.T:
+ 					value_type = type(__value__)
+ 					sub_cls    = o.services.Entity.get_by_annotation(value_type)
+ 
+ 					if sub_cls is UNDEFINED:
+ 						raise TypeError(f'Cannot cast `{value_type}` into `o.T`')
+ 
+ 				if not hasattr(sub_cls, '__annotation__'):
+ 					raise TypeError(f'`{sub_cls.__proto__}` does not accept positional value')
+ 
+ 			version = sub_cls.__write__(kwargs)
+ 			self    = sub_cls.__read__(f'_{version}')
+ 			self.__publish__(kwargs)
+ 
+ 		o.Timer.stop('o.T.__new__')
+ 		return self
+ 	
+ 	# Set object attribute
+ 	# ----------------------------------------------------------------------
+ 	def __setattr__(self, name, value):
+ 		o.Timer.start('o.T.__setattr__')
+ 
+ 		if name.startswith('_'):
+ 			raise AttributeError(f'Invalid name `{name}`: attribute can not start with "_"')
+ 		
+ 		if not self.__class__.__has_field__(name):
+ 			raise AttributeError(f'Field `{name}` is not defined on `{self.__class__.__proto__}`')
+ 		
+ 		with o.services.Memory.write():
+ 			field    = self.__class__._.__getattr__(name)
+-			old_id   = self.__zone__.get(name, UNDEFINED)
+ 			is_null = value is None or isinstance(value, o.Null)
+ 
+ 			if is_null and getattr(field, 'default', UNDEFINED) is None:
+ 				child = o.T(value)
+ 			else:
+ 				child = o.services.Entity.cast(field.type, value)
+ 
+ 			child_id = child.id
+ 			value    = o.services.Entity.value(child_id)
+ 
+-			if old_id != child_id:
+-				self.__link__(child)
+-				if old_id is not UNDEFINED:
+-					self.__unlink__(o.services.Entity.get(old_id))
++			if o.TREE_MODE:
++				old_id = o.services.Memory.get(f'{self.__proto__}.{name}', UNDEFINED)
+ 
++				if old_id != child_id:
++					self.__link__(child)
++
++					if old_id is not UNDEFINED:
++						self.__unlink__(o.services.Entity.get(old_id))
++
+ 			self.__zone__.set(name, child_id)
+ 
+ 		object.__setattr__(self, name, value)
+ 
+ 
+ 		o.Timer.stop('o.T.__setattr__')
+ 
+ 	# Get object attribute on cache miss
+ 	# ----------------------------------------------------------------------
+ 	def __getattr__(self, name):
+ 		o.Timer.start('o.Object.__getattr__')
+ 
+ 		if name.startswith('_'):
+ 			raise AttributeError(name)
+ 		
+-		with o.services.Memory.read():
+-			value = UNDEFINED
++		with o.services.Memory.write() as memory:
++			value    = UNDEFINED
++			child_id = memory.get(f'{self.__proto__}.{name}', UNDEFINED)
+ 
+-			if self.__zone__.has(name):
+-				value = o.services.Entity.value(self.__zone__.get(name))
++			if child_id is not UNDEFINED:
++				value = o.services.Entity.value(child_id)
+ 				object.__setattr__(self, name, value)
+-			elif self.__class__.__has_field__(name):
++		if child_id is UNDEFINED:
++			if self.__class__.__has_field__(name):
+ 				value = getattr(self.__class__, name, UNDEFINED)
+-
+-				if value is UNDEFINED:
+-					raise AttributeError(f'Field `{name}` is not defined on `{self.__class__.__proto__}`')
+ 			else:
+ 				value = self.__get_builtin_attr__(name)
+ 
+-				if value is UNDEFINED:
+-					raise AttributeError(f'Field `{name}` is not defined on `{self.__class__.__proto__}`')
++			if value is UNDEFINED:
++				raise AttributeError(f'Field `{name}` is not defined on `{self.__class__.__proto__}`')
+ 		
+ 		o.Timer.stop('o.Object.__getattr__')
+ 		return value
+ 	
+ 	# Get builtin-facing attribute
+ 	# ----------------------------------------------------------------------
+ 	def __get_builtin_attr__(self, name):
+ 		try:
+ 			builtin_value = self.__cast_out__()
+ 		except (TypeError, NotImplementedError):
+ 			builtin_value = UNDEFINED
+ 
+ 		if builtin_value is not UNDEFINED and hasattr(builtin_value, name):
+ 			attr = getattr(builtin_value, name)
+ 
+ 			if callable(attr):
+ 				method = attr
+ 				def builtin_method(*args, **kwargs):
+ 					result = method(*args, **kwargs)
+ 					self.__cast_in__(builtin_value)
+ 
+ 					return result
+ 
+ 				attr = builtin_method
+ 		else:
+ 			attr = UNDEFINED
+ 
+ 		return attr
+ 
+ 	# Delete object attribute
+ 	# ----------------------------------------------------------------------
+ 	def __delattr__(self, name):
+ 		if name.startswith('_'):
+ 			raise AttributeError(name)
+ 
+ 		if not self.__class__.__has_field__(name):
+ 			raise AttributeError(f'Field `{name}` is not defined on `{self.__class__.__proto__}`')
+ 
+ 		with o.services.Memory.write():
+-			child_id = self.__zone__.get(name, UNDEFINED)
++			child_id = o.services.Memory.get(f'{self.__proto__}.{name}', UNDEFINED)
+ 			if child_id is UNDEFINED:
+ 				raise AttributeError(name)
+-			self.__unlink__(o.services.Entity.get(child_id))
++			if o.TREE_MODE:
++				self.__unlink__(o.services.Entity.get(child_id))
++
+ 			self.__zone__.unset(name)
+ 
+ 		if name in self.__dict__:
+ 			object.__delattr__(self, name)
+ 
+ 
+ 	# Validate and register a holding edge before notifying garbage collection.
+ 	# ----------------------------------------------------------------------
+ 	def __link__(self, child, check_only=False, pending=None):
+ 		if o.TREE_MODE:
+ 			with o.services.Memory.write() as memory:
+ 				if child.__class__.__proto__ == 'o.T.V':
+ 					raise ValueError('Cannot attach the root value')
+ 
+ 				key = f'tree/parents/{child.id}'
+ 
+ 				if not memory.has(key) and (pending is None or child.id not in pending):
+ 					node_id = self.id
+ 
+ 					while node_id is not None:
+ 						if node_id != child.id:
+ 							node_id = memory.get(f'tree/parents/{node_id}', None)
+ 						else:
+ 							raise ValueError('Cycle is not allowed')
+ 
+ 					if pending is not None:
+ 						pending.add(child.id)
+ 
+ 					if not check_only:
+ 						memory.set(key, self.id, (child.id, self.id))
+ 				else:
+ 					raise ValueError('Child already has a parent')
+ 
+-				if not check_only:
+-					o.services.Garbage.on_instance_link(child)
+-		elif not check_only:
+-			o.services.Garbage.on_instance_link(child)
+-
+ 	# Remove a holding edge and its parent relationship.
+ 	# ----------------------------------------------------------------------
+ 	def __unlink__(self, child):
+ 		if o.TREE_MODE:
+ 			with o.services.Memory.write() as memory:
+ 				key = f'tree/parents/{child.id}'
+ 
+ 				if memory.get(key, None) == self.id:
+ 					memory.unset(key, (child.id, self.id))
+ 				else:
+ 					raise ValueError('Parent mismatch')
+ 
+-				o.services.Garbage.on_instance_unlink(child)
+-		else:
+-			o.services.Garbage.on_instance_unlink(child)
+-
+ 	# Read instance from memory based on class and version
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def __read__(cls, version):
+ 		self           = object.__new__(cls)
+ 		proto          = f'{cls.__proto__}.{version}'
+ 		id             = o.services.Id.hash(proto)
+ 		version_number = int(version[1:])
+ 
+ 		object.__setattr__(self, 'id',          id             )
+ 		object.__setattr__(self, '__version__', version_number )
+ 		object.__setattr__(self, '__proto__',   proto          )
+ 		object.__setattr__(self, '__zone__',    o.services.Memory.zone(f'{proto}.'))
+ 		object.__setattr__(self, '__refcount__', 0             )
+ 
+ 		o.services.Cache.register(self)
+ 
+ 		return self
+ 
+ 	# Write born subclass instance
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def __write__(cls, kwargs):
+ 		o.Timer.start('o.T.__write__')
+ 
+ 		with o.services.Memory.write() as memory:
+ 			version = cls.__inc_version__()
+ 			proto   = f'{cls.__proto__}._{version}'
+ 			id      = o.services.Id.set(proto)
+ 
+ 			memory.set(proto, True, cls.id)
+ 
+ 		with o.services.Memory.read():
+ 			for name, field in cls._.items():
+ 				if name not in kwargs and not field.is_optional:
+ 					raise TypeError(f'Missing required field `{name}` for `{cls.__proto__}`')
+ 
+ 		o.Timer.stop('o.T.__write__')
+ 		return version
+ 
+ 	# Publish instance values
+ 	# ----------------------------------------------------------------------
+ 	def __publish__(self, kwargs):
+ 		for name, value in kwargs.items():
+ 			setattr(self, name, value)
+ 
+ 	# Refresh cached data while preserving object identity.
+ 	# ----------------------------------------------------------------------
+ 	def __invalidate__(self):
+ 		self.__zone__.cache.clear()
+ 
+ 		for name in tuple(self.__dict__):
+ 			if name != 'id' and not name.startswith('_'):
+ 				object.__delattr__(self, name)
+ 
+ 		if isinstance(self, (o.List, o.Dict)):
+ 			self.__load_items__()
+ 		elif self.__class__.__is_atom__:
+ 			value = self.__zone__.get('__value__', UNDEFINED)
+ 			object.__setattr__(self, '__value__', value)
+ 
+ 	# Get retained dependants
+ 	# ----------------------------------------------------------------------
+ 	def __dependants__(self, path=None):
+ 		path = self.__proto__ if path is None else path
+ 
+-		with o.services.Memory.read():
+-			for name, child_id in self.__zone__.items():
+-				child = UNDEFINED
++		with o.services.Memory.write():
++			fields = {
++				name: child_id
++				for name, child_id in self.__zone__.items()
++				if '.' not in name and not name.startswith('_')
++			}
++			# Retain the actual IDs until this suspended generator finishes.
++			# A set also preserves enumeration after an explicit drop.
++			# --------------------------------------------------------------
++			snapshot = o.services.Garbage.retain(set(fields.values()))
+ 
+-				if '.' not in name and not name.startswith('_'):
+-					child = o.services.Entity.get(child_id)
+-					yield name, f'{path}.{name}', child
++		for name, child_id in fields.items():
++			yield name, f'{path}.{name}', o.services.Entity.get(child_id)
+ 
+ 	# Cast Python-visible value into entity
+ 	# ----------------------------------------------------------------------
+ 	def __cast_in__(self, value):
+ 		raise TypeError(f'`{self.__class__.__proto__}` must implement `__cast_in__()`')
+ 
+ 	# Cast out into Python-visible value
+ 	# ----------------------------------------------------------------------
+ 	def __cast_out__(self):
+ 		raise TypeError(f'`{self.__class__.__proto__}` must implement `__cast_out__()`')
+ 	
+ 	# ======================================================================
+ 	# PUBLIC METHODS
+ 	# ======================================================================
+ 
+ 	# Resolve the immediate persistent owner of an instance in tree mode.
+ 	# ----------------------------------------------------------------------
+ 	@property
+ 	def parent(
+ 		self
+ 	) -> 'o.T | None':
+ 		if o.TREE_MODE:
+-			with o.services.Memory.read() as memory:
++			with o.services.Memory.write() as memory:
+ 				parent_id = memory.get(f'tree/parents/{self.id}', None)
+ 				parent    = o.services.Entity.get(parent_id) if parent_id is not None else None
+ 		else:
+ 			raise ValueError('Parent is only defined in tree mode')
+ 
+ 		return parent
+ 
+ 	# Drop class (with subclasses and instances) or single instance
+ 	# ----------------------------------------------------------------------
+ 	@o.dual_method
+ 	def drop(cls, self=None):
+ 		entity = cls if self is None else self
+ 
+ 		if self is None:
+ 			for subclass in list(cls.__subclasses__()):
+ 				subclass.drop()
+ 
+ 			for instance in list(cls.__instances__()):
+ 				instance.drop()
+ 
+ 			route = cls.__zone__.get('__route__', UNDEFINED)
+ 		else:
+ 			route = UNDEFINED
+ 
+ 		with o.services.Memory.write() as memory:
+ 			if o.TREE_MODE and self is not None:
+ 				if isinstance(entity, o.T.V) or memory.has(f'tree/parents/{entity.id}'):
+ 					raise ValueError('Cannot drop a retained tree node')
+ 
+ 				if isinstance(entity, o.Dict):
+ 					for key_id in list(entity.__items__):
+ 						entity.__unlink__(o.services.Entity.get(key_id))
+ 
+ 				for _, _, child in list(entity.__dependants__()):
+ 					entity.__unlink__(child)
+ 
+ 			entity.__zone__.clear()
+ 			parent   = entity.__parent__ if self is None else entity.__class__
+ 			owner_id = parent.id if parent is not None else entity.id
+ 			memory.unset(entity.__proto__, owner_id)
+ 			o.services.Id.unset(entity.id)
+ 			if route is not UNDEFINED:
+ 				o.services.Route.unset(route)
+ 
+-		o.services.Cache.unregister(entity)
++			o.services.Cache.unregister(entity)
+ 
+ 	# Serialize class or instance into spec
+ 	# ----------------------------------------------------------------------
+ 	def serialize(self):
+ 		return o.Serializer.serialize(self)
+ 
+ 	# Deserialize spec into class or instance
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def deserialize(cls, spec):
+ 		return o.Deserializer.deserialize(spec)
+ 
+ 	# Get shallow Python representation without losing nested entity types.
+ 	# ----------------------------------------------------------------------
+ 	def to_data_shallow(self):
+ 		if self.__class__.__is_atom__ or isinstance(self, (o.Dict, o.List)):
+ 			result = self.__cast_out__()
+ 		else:
+ 			result = {
+ 				name: child
+ 				for name, _, child in self.__dependants__()
+ 				if isinstance(name, str)
+ 			}
+ 
+ 		return result
+ 
+ 	# Convert object tree into visible Python data
+ 	# ----------------------------------------------------------------------
+ 	def to_data(self):
+ 		data = None
+ 
+ 		if self.__class__.__is_atom__:
+ 			data = self.__cast_out__()
+ 		elif isinstance(self, o.List):
+ 			data = []
+ 
+ 			for item in self:
+ 				value = item.to_data() if isinstance(item, o.T) else item
+ 				data.append(value)
+ 		elif isinstance(self, o.Dict):
+ 			data = {}
+ 
+ 			for key, value in self.items():
+ 				item = value.to_data() if isinstance(value, o.T) else value
+ 				data[key] = item
+ 		else:
+ 			data = {}
+ 
+ 			for name, child_path, child in self.__dependants__():
+ 				if isinstance(name, str):
+ 					data[name] = child.to_data()
+ 
+ 		return data
+ 
+ 	# Convert object tree into readable JSON
+ 	# ----------------------------------------------------------------------
+ 	def to_json(self):
+ 		data = self.to_data()
+ 		return json.dumps(data, indent=4, ensure_ascii=False)
+ 
+ 	# Convert object tree into renderable tree
+ 	# ----------------------------------------------------------------------
+ 	def to_tree(self, show_index=False, render_text=None, index=False, render_node=None):
+ 		if render_text is None:
+ 			render_text = render_node
+ 
+ 		if index:
+ 			show_index = index
+ 
+ 		return o.Tree(self).render(show_index, render_text)
+ 
+ 
+ o.TOperators.bind(T)
+diff --git a/root/t_meta.py b/root/t_meta.py
+--- a/root/t_meta.py
++++ b/root/t_meta.py
+@@ -1,738 +1,743 @@
+ # ==============================================================================
+ # TYPE METACLASS
+ # ==============================================================================
+ # Define persistent ontology classes and resolve their runtime members.
+ # ==============================================================================
+ 
+ import hashlib
+ import re
+ 
+ import almasi
+ 
+ from almasi import o
+ UNDEFINED  = o.Undefined
+ ROOT_PROTO = 'o.T'
+ 
+ 
+ class TMeta(type(o.TReloadableModule)):
+ 
+ 	# ======================================================================
+ 	# METACLASS METHODS
+ 	# ======================================================================
+ 
+ 	# String representation
+ 	# ----------------------------------------------------------------------
+ 	def __repr__(cls):
+ 		text = cls.__name__
+ 
+ 		if '__proto__' in cls.__dict__:
+ 			text = cls.__proto__
+ 
+ 		return f'<class \'{text}\'>'
+ 
+ 	# Create new type
+ 	# ----------------------------------------------------------------------
+ 	def __new__(mcls, name, bases, namespace, **kwargs):
+ 		o.Timer.start('o.TMeta.__new__')
+ 
+ 		is_runtime_defined   = namespace.get('__is_runtime_defined__', False)
+ 		has_own_module       = False if is_runtime_defined else mcls.has_own_module(namespace)
+ 		is_root_t            = name == 'T' and len(bases) == 1 and issubclass(bases[0], o.Module)
+ 		is_runtime_class_def = not is_runtime_defined and not has_own_module
+ 
+ 		# Prevent class definitions in runtime
+ 		# - - - - - - - - - - - - - - - - - - - - - - - - -
+ 		if is_runtime_class_def:
+ 			raise TypeError(
+ 				'Class definitions can only be loaded from o.Module. Use o.T.extend() instead.'
+ 			)
+ 
+ 		# Class naming convention
+ 		# - - - - - - - - - - - - - - - - - - - - - - - - -
+ 		if not name[0].isupper():
+ 			raise NameError(f'Class name must start with uppercase letter: `{name}`')
+ 
+ 		# Support annotation definition only for o.T base
+ 		# - - - - - - - - - - - - - - - - - - - - - - - - -
+ 		if len(bases) > 1:
+ 			if bases[0] is o.T:
+ 				orig_bases = namespace.get('__orig_bases__', bases)
+ 				annotation = orig_bases[1]
+ 				bases      = (mcls.__embody__(annotation),)
+ 			else:
+ 				raise TypeError('Only o.T can accept annotation as second base class')
+ 
+ 		# Process fields
+ 		# - - - - - - - - - - - - - - - - - - - - - - - - -
+ 		fields, namespace = mcls.__define__(namespace)
+ 		cls = super().__new__(mcls, name, bases, namespace)
+ 
+ 		# Resolve proto
+ 		# - - - - - - - - - - - - - - - - - - - - - - - - -
+ 		proto = ROOT_PROTO if is_root_t else f'{cls.__parent__.__proto__}.{name}'
+ 		zone  = o.services.Memory.zone(f'{proto}.')
+ 
+ 		with o.services.Memory.read():
+ 			version     = zone.get('__version__', 0)
+ 			stored_hash = zone.get('__shape_hash__', UNDEFINED)
+ 
+ 		cls.__module__         = 'o'
+ 		cls.__has_own_module__ = has_own_module
+ 		cls.__proto__          = proto
+ 		cls.__version__        = version
+ 		cls.id                 = o.services.Id.hash(proto)
+ 		cls.__zone__           = zone
+ 		cls._                  = o.Accessor(cls, ['_'])
+ 
+ 		if has_own_module:
+ 			cls.__route__ = cls.__dict__.get('__route__', UNDEFINED)
+ 			cls.__mtime__ = cls.__dict__.get('__mtime__', UNDEFINED)
+ 		else:
+ 			cls.__route__ = UNDEFINED
+ 			cls.__mtime__ = UNDEFINED
+ 
+ 		# Write class facts
+ 		# - - - - - - - - - - - - - - - - - - - - - - - - -
+ 
+ 		mcls.__bind_annotation__(cls)
+ 
+ 		if fields or stored_hash is UNDEFINED:
+ 			annotation_for_hash = cls.__dict__.get('__annotation__', UNDEFINED)
+ 			if annotation_for_hash is UNDEFINED:
+ 				annotation_for_hash = None
+ 			cls.__shape_hash__ = mcls.__get_shape_hash__(fields, annotation_for_hash)
+ 		else:
+ 			cls.__shape_hash__ = stored_hash
+ 
+ 		written_fields = mcls.__write__(cls, fields)
+ 
+ 		if fields:
+ 			cls.__class__.__publish__(cls, written_fields)
+ 		else:
+ 			fields = mcls.__read__(cls)
+ 			cls.__class__.__publish__(cls, fields)
+ 
+ 
+ 		o.services.Cache.register(cls)
+ 
+ 		o.Timer.stop('o.TMeta.__new__')
+ 		return cls
+ 
+ 	# Call type
+ 	# ----------------------------------------------------------------------
+ 	def __call__(cls, __value__=UNDEFINED, **kwargs):
+-		self = cls.__new__(cls, __value__, **kwargs)
++		if isinstance(__value__, o.T) and (cls is o.T or isinstance(__value__, cls)):
++			self = cls.__new__(cls, __value__, **kwargs)
++		else:
++			with o.services.Memory.write():
++				self = cls.__new__(cls, __value__, **kwargs)
+ 
+-		if self is not __value__:
+-			if __value__ is UNDEFINED:
+-				self.__init__(**kwargs)
+-			else:
+-				self.__init__(__value__)
++				if self is not __value__:
++					if __value__ is UNDEFINED:
++						self.__init__(**kwargs)
++					else:
++						self.__init__(__value__)
+ 
+ 		return self
+ 
+ 	# Iterate the canonical persisted instances of this type and its descendants.
+ 	# ----------------------------------------------------------------------
+ 	def __iter__(cls):
+ 		entity = o.services.Entity
+ 
+ 		if entity.exists(cls.id):
+ 			pending = [entity.get(cls.id)]
+ 			visited = {cls.id}
+ 
+ 			while pending:
+ 				node_type = pending.pop()
+ 				yield from node_type.__instances__()
+ 
+ 				for subclass in node_type.__subclasses__():
+ 					if subclass.id not in visited and entity.exists(subclass.id):
+ 						visited.add(subclass.id)
+ 						pending.append(entity.get(subclass.id))
+ 		else:
+ 			raise LookupError(f'Selected type is missing: {cls.id}')
+ 
+ 	# Load and return subclasses
+ 	# ----------------------------------------------------------------------
+ 	def __subclasses__(cls):
+ 		result = type.__subclasses__(cls)
+ 
+ 		if hasattr(cls, '__proto__'):
+ 			names = set()
+ 
+ 			for key in cls.__zone__.keys():
+ 				name = key.split('.')[0]
+ 
+ 				if o.TMeta.is_class_name(name):
+ 					names.add(name)
+ 
+ 			for name in names:
+ 				getattr(cls, name)
+ 
+ 			result = type.__subclasses__(cls)
+ 
+ 		return result
+ 
+ 	# Iterate persisted instances of this exact class
+ 	# ----------------------------------------------------------------------
+ 	def __instances__(cls):
+-		names = set()
+-
+-		for key in cls.__zone__.keys():
+-			name = key.split('.')[0]
+-
+-			if o.TMeta.is_instance_version(name):
+-				names.add(name)
++		with o.services.Memory.write():
++			ids = set()
+ 
+-		entities = o.services.Cache.entities
++			for key in cls.__zone__.keys():
++				name = key.split('.')[0]
+ 
+-		for name in names:
+-			instance = entities.get(f'{cls.__proto__}.{name}')
++				if o.TMeta.is_instance_version(name):
++					ids.add(o.services.Id.hash(f'{cls.__proto__}.{name}'))
+ 
+-			if instance is None:
+-				instance = cls.__read__(name)
++			snapshot = o.services.Garbage.retain(ids)
+ 
+-			yield instance
++		for identifier in snapshot:
++			yield o.services.Entity.get(identifier)
+ 
+ 	# Resolve nearest public parent
+ 	# ----------------------------------------------------------------------
+ 	@property
+ 	def __parent__(cls):
+ 		parent = None
+ 
+ 		for base_cls in cls.__mro__[1:]:
+ 			if '__proto__' in base_cls.__dict__:
+ 				parent = base_cls
+ 				break
+ 
+ 		return parent
+ 
+ 	# Compute stable shape hash from raw field declarations
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def __get_shape_hash__(mcls, fields, annotation=None):
+ 		parts = []
+ 
+ 		if annotation is not None:
+ 			parts.append(f'@={o.Annotation(annotation)}')
+ 
+ 		for name in sorted(fields):
+ 			field = fields[name]
+ 
+ 			if not isinstance(field, o.F):
+ 				field = o.F(field)
+ 
+ 			type_key    = str(o.Annotation(field.type))
+ 			default_key = '<undefined>' if field.default is UNDEFINED else repr(field.default)
+ 			props_key   = ';'.join(
+ 				f'{k}={v!r}' for k, v in sorted(field.props.items()) if v is not None
+ 			)
+ 
+ 			parts.append(f'{name}|{type_key}|{default_key}|{props_key}')
+ 
+ 		canonical = '\n'.join(parts)
+ 
+ 		return hashlib.sha256(canonical.encode()).hexdigest()
+ 
+ 	# Set Python class definition from field declarations
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def __define__(mcls, namespace):
+ 		annotations = namespace.get('__annotations__', {})
+ 		fields      = {}
+ 
+ 		# Collect fields from annotation
+ 		# - - - - - - - - - - - - - - - - - - - -
+ 		if annotations:
+ 			del namespace['__annotations__']
+ 			for name, annotation in annotations.items():
+ 				default      = namespace.get(name, UNDEFINED)
+ 				fields[name] = o.F(annotation, default=default)
+ 
+ 				if name in namespace:
+ 					del namespace[name]
+ 
+ 		# Collect fields from namespace
+ 		# - - - - - - - - - - - - - - - - - - - -
+ 		for name, field in list(namespace.items()):
+ 			if not name.startswith('_'):
+ 
+ 				# Add fields declared as o.F
+ 				# - - - - - - - - - - - - - - - - - - - -
+ 				if isinstance(field, o.F):
+ 					fields[name] = field
+ 					del namespace[name]
+ 
+ 				# Add fields declared as 'key = int' in extend
+ 				# - - - - - - - - - - - - - - - - - - - -
+ 				elif o.Annotation.is_annotation(field):
+ 					fields[name] = o.F(field)
+ 					del namespace[name]
+ 
+ 		return fields, namespace
+ 
+ 	# ======================================================================
+ 	# CLASS METHODS
+ 	# ======================================================================
+ 
+ 	# Create classes for nested annotation
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def __embody__(mcls, annotation):
+ 		if isinstance(annotation, type) and '__proto__' in annotation.__dict__:
+ 			cls = annotation
+ 		else:
+ 			annotation = o.Annotation(annotation)
+ 			cls        = o.services.Entity.get_by_annotation(annotation.annotation)
+ 
+ 			if cls is UNDEFINED:
+ 				base_cls     = o.services.Entity.get_by_annotation(annotation.origin)
+ 				visible_args = []
+ 
+ 				if not annotation.args:
+ 					cls = base_cls
+ 				else:
+ 					for arg in annotation.args:
+ 						arg_cls        = mcls.__embody__(arg)
+ 						own_annotation = arg_cls.__dict__.get('__annotation__', UNDEFINED)
+ 						visible_arg    = arg_cls
+ 
+ 						if own_annotation is not UNDEFINED:
+ 							visible_arg = own_annotation.annotation
+ 
+ 						visible_args.append(visible_arg)
+ 
+ 					namespace = {
+ 						'__annotation__': annotation.origin[*visible_args],
+ 						'__is_runtime_defined__': True,
+ 					}
+ 
+ 					cls = mcls.__new__(mcls, f'Generic_{hash(annotation)}', (base_cls,), namespace)
+ 
+ 		return cls
+ 	
+ 	# Read fields from disk
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def __read__(mcls, cls):
+ 		fields = {}
+ 
+ 		with o.services.Memory.read():
+ 			for key, value in cls.__zone__.items('_.'):
+ 				parts = key.split('.')
+ 
+ 				if len(parts) >= 3:
+ 					name      = parts[1]
+ 					prop_name = '.'.join(parts[2:])
+ 
+ 					if name not in fields:
+ 						fields[name] = {}
+ 
+ 					fields[name][prop_name] = value
+ 
+ 		return fields
+ 
+ 	# Load class from disk by name
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def __load__(mcls, cls, name):
+ 		entity = None
+ 		proto  = f'{cls.__proto__}.{name}'
+ 		route  = o.services.Route.proto_to_route(proto)
+ 
+ 		if route is not UNDEFINED:
+ 			entity = eval(route)
+ 		else:
+ 			entity = mcls.__new__(
+ 				mcls,
+ 				name,
+ 				(cls,),
+ 				{'__is_runtime_defined__': True},
+ 			)
+ 
+ 		return entity
+ 
+ 	# Write class field facts onto disk
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def __write__(mcls, cls, fields):
+ 		o.Timer.start('o.TMeta.__write__')
+ 
+ 		proto          = cls.__proto__
+ 		annotation     = cls.__dict__.get('__annotation__', UNDEFINED)
+ 		cls_id         = cls.id
+ 		written_fields = {}
+ 
+ 		with o.services.Memory.write() as memory:
+ 			parent = cls.__parent__
+ 			memory.set(proto, True, parent.id if parent is not None else cls_id)
+ 			o.services.Id.set(proto)
+ 			cls.__zone__.set('__version__', cls.__version__)
+ 
+ 			if cls.__shape_hash__ is not None:
+ 				cls.__zone__.set('__shape_hash__', cls.__shape_hash__)
+ 
+ 			if annotation is not UNDEFINED:
+ 				cls.__zone__.set('__annotation__', annotation.to_source())
+ 
+ 			if cls.__has_own_module__ and proto != ROOT_PROTO:
+ 				route = cls.__route__
+ 				o.services.Route.set(route, {
+ 					'id'    : cls_id,
+ 					'proto' : proto,
+ 					'mtime' : cls.__mtime__,
+ 				})
+ 				cls.__zone__.set('__route__', route)
+ 
+ 			for name, field in fields.items():
+ 				written_fields[name] = cls.__write_field__(name, field)
+ 
+ 		o.Timer.stop('o.TMeta.__write__')
+ 		return written_fields
+ 
+ 	# Write class field onto disk
+ 	# ----------------------------------------------------------------------
+ 	def __write_field__(cls, name, field):
+ 		field_key = f'_.{name}.'
+ 		props     = {}
+ 
+ 		if not isinstance(field, o.F):
+ 			raise TypeError(f'Expected o.F for `{cls.__proto__}._.{name}`')
+ 
+ 		props['type']    = cls.__class__.__resolve_type_id__(cls, name, field.type)
+ 		props['default'] = field.default
+ 
+ 		props.update(field.props)
+ 
+ 		for prop_name, prop_value in props.items():
+ 			if prop_name == 'default' and prop_value is UNDEFINED:
+ 				cls.__zone__.unset(field_key + prop_name)
+ 			else:
+ 				cls.__zone__.set(field_key + prop_name, prop_value)
+ 
+ 		return props
+ 
+ 	# Replace persisted field definitions without touching instances
+ 	# ----------------------------------------------------------------------
+ 	def __replace_fields__(cls, fields, annotation=None):
+ 		for name in cls.__class__.__read__(cls):
+ 			delattr(cls, name)
+ 
+ 		for name, field in fields.items():
+ 			if not isinstance(field, o.F):
+ 				field = o.F(field)
+ 
+ 			cls.__write_field__(name, field)
+ 
+ 		cls.__zone__.set(
+ 			'__shape_hash__',
+ 			cls.__class__.__get_shape_hash__(fields, annotation)
+ 		)
+ 
+ 	# Publish field view on Python class
+ 	# ----------------------------------------------------------------------
+ 	def __publish__(cls, fields):
+ 		o.Timer.start('o.TMeta.__publish__')
+ 		cls.__annotations__ = {}
+ 
+ 		for name, field in fields.items():
+ 			cls.__publish_field__(name, field)
+ 
+ 		o.Timer.stop('o.TMeta.__publish__')
+ 
+ 	# Publish field view on Python class
+ 	# ----------------------------------------------------------------------
+ 	def __publish_field__(cls, name, field):
+ 		default = field.get('default', UNDEFINED)
+ 
+ 		if cls.__proto__ != ROOT_PROTO:
+ 			type_cls = o.services.Entity.get(field['type']) if 'type' in field else getattr(cls._, name).type
+ 			cls.__annotations__[name] = getattr(type_cls, '__annotation__', type_cls)
+ 
+ 		if default is not UNDEFINED:
+ 			type.__setattr__(cls, '_' + name, default)
+ 
+ 	# Restore the persisted class view without replacing its Python identity.
+ 	# ----------------------------------------------------------------------
+ 	def __invalidate__(cls):
+ 		zone = cls.__zone__
+ 		zone.cache.clear()
+ 
+ 		with o.services.Memory.read() as memory:
+ 			if memory.has(cls.__proto__):
+ 				fields = type(cls).__read__(cls)
+ 
+ 				for name in set(cls.__annotations__) | fields.keys():
+ 					default_name = '_' + name
+ 
+ 					if default_name in cls.__dict__:
+ 						type.__delattr__(cls, default_name)
+ 
+ 				cls.__version__    = zone.get('__version__', 0)
+ 				cls.__shape_hash__ = zone.get('__shape_hash__', None)
+ 				type(cls).__publish__(cls, fields)
+ 
+ 	# Resolve field owner through MRO
+ 	# ----------------------------------------------------------------------
+ 	def __field_owner__(cls, name):
+ 		owner = UNDEFINED
+ 
+ 		if name.startswith('_'):
+ 			name = name[1:]
+ 
+ 		for base_cls in cls.__mro__:
+ 			if '__zone__' in base_cls.__dict__:
+ 				if base_cls.__zone__.has(f'_.{name}.type'):
+ 					owner = base_cls
+ 					break
+ 
+ 		return owner
+ 
+ 	# Does class have field defined?
+ 	# ----------------------------------------------------------------------
+ 	def __has_field__(cls, name):
+ 		return cls.__class__.__field_owner__(cls, name) is not UNDEFINED
+ 	
+ 	# Set field
+ 	# ----------------------------------------------------------------------
+ 	def __set_field__(cls, name, field):
+ 		if not isinstance(field, o.F):
+ 			raise AttributeError(
+ 				f'Expected o.F(...) when setting field `{cls.__proto__}.{name}`'
+ 			)
+ 
+ 		field = cls.__class__.__write_field__(cls, name, field)
+ 		cls.__class__.__publish_field__(cls, name, field)
+ 
+ 	# Resolve type id with bootstrapping
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def __resolve_type_id__(mcls, cls, name, type_cls):
+ 		root_t                = o.__dict__.get('T', UNDEFINED)
+ 		is_root_bootstrapping = root_t is UNDEFINED
+ 		is_root_class         = cls.__proto__ == ROOT_PROTO
+ 
+ 		if is_root_bootstrapping and is_root_class:
+ 			annotation = o.Annotation(type_cls).annotation
+ 			proto      = o.services.Cache.cast_map.get(annotation, UNDEFINED)
+ 
+ 			if proto is UNDEFINED:
+ 				raise TypeError(f'`o.T.{name}` can not use bootstrap annotation `{annotation}`')
+ 
+ 			return o.services.Id.set(proto)
+ 
+ 		return mcls.__embody__(type_cls).id
+ 	
+ 	# Bind class annotation
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def __bind_annotation__(mcls, cls):
+ 		annotation = cls.__dict__.get('__annotation__', UNDEFINED)
+ 
+ 		if annotation is UNDEFINED:
+ 			annotation = cls.__zone__.get('__annotation__', UNDEFINED)
+ 
+ 		if annotation is not UNDEFINED:
+ 			annotation = o.Annotation(annotation)
+ 			cls.__annotation__ = annotation
+ 
+ 	# Load subclasses or _<num> instances
+ 	# ----------------------------------------------------------------------
+ 	def __getattr__(cls, name):
+ 		entity      = None
+ 		base_proto  = getattr(cls, '__proto__', ROOT_PROTO)
+ 		proto       = f'{base_proto}.{name}'
+ 		entity_id   = o.services.Id.hash(proto)
+ 		entity      = o.services.Cache.entities.get(entity_id, None)
+ 
+ 		if cls.__has_field__(name):
+ 			return getattr(cls, f'_{name}')
+ 
+ 		if name.startswith('_') and cls.__has_field__(name):
+ 			field_name = name[1:]
+ 			field      = getattr(cls._, field_name)
+ 			default    = getattr(field, 'default', UNDEFINED)
+ 
+ 			if default is UNDEFINED:
+ 				raise AttributeError(name)
+ 
+ 			return default
+ 
+ 		if o.TMeta.is_class_name(name):
+ 			if entity is None and o.services.Memory.has(proto):
+ 				entity = cls.__class__.__load__(cls, name)
+ 			if entity is None:
+ 				raise AttributeError(f'Subclass `{name}` is not found on `{cls.__proto__}`')
+ 			return entity
+ 
+ 		if o.TMeta.is_instance_version(name):
+-			if entity is None and o.services.Memory.has(proto):
+-				entity = cls.__read__(name)
+ 			if entity is None:
++				with o.services.Memory.write() as memory:
++					entity = o.services.Cache.entities.get(entity_id)
++
++					if entity is None and memory.has(proto):
++						entity = cls.__read__(name)
++
++			if entity is None:
+ 				raise AttributeError(f'Instance `{name}` is not found on `{cls.__proto__}`')
+ 			return entity
+ 
+ 		if entity is None:
+ 			raise AttributeError(f'Field `{name}` is not found on `{cls.__proto__}`')
+ 
+ 		return entity
+ 	
+ 	# Add new field
+ 	# ----------------------------------------------------------------------
+ 	def __setattr__(cls, name, value):
+ 		if name.startswith('_') or name == 'id':
+ 			type.__setattr__(cls, name, value)
+ 		else:
+ 			if cls.__has_field__(name):
+ 				field = getattr(cls._, name)
+ 				field.default = value
+ 				cls.__class__.__publish_field__(cls, name, {
+ 					'type'    : field.type.id,
+ 					'default' : value,
+ 				})
+ 			else:
+ 				cls.__set_field__(name, value)
+ 
+ 	# Delete field
+ 	# ----------------------------------------------------------------------
+ 	def __delattr__(cls, name):
+ 		if name.startswith('_') or name == 'id':
+ 			type.__delattr__(cls, name)
+ 		elif cls.__zone__.has(f'_.{name}.type'):
+ 			prefix = f'_.{name}.'
+ 
+ 			for key in list(cls.__zone__.keys(prefix)):
+ 				cls.__zone__.unset(key)
+ 
+ 			if name in cls.__annotations__:
+ 				del cls.__annotations__[name]
+ 
+ 			default_name = '_' + name
+ 
+ 			if default_name in cls.__dict__:
+ 				type.__delattr__(cls, default_name)
+ 		else:
+ 			raise AttributeError(f'Field `{name}` is not defined on `{cls.__proto__}`')
+ 			
+ 	# Allocate the next instance version inside the caller's LMDB write.
+ 	# Do not trust the process-local class version across independent writers.
+ 	# ----------------------------------------------------------------------
+ 	def __inc_version__(cls):
+ 		memory  = o.services.Memory
+ 		key     = cls.__zone__._key('__version__')
+ 		version = memory.get(key, 0)
+ 		cls.__zone__.set('__version__', version + 1)
+ 		cls.__version__ = version + 1
+ 		return version
+ 
+ 	# ======================================================================
+ 	# PUBLIC CLASS METHODS
+ 	# ======================================================================
+ 
+ 	# Recognize an ontology instance version token.
+ 	# ----------------------------------------------------------------------
+ 	@staticmethod
+ 	def is_instance_version(s):
+ 		return re.fullmatch(r'_[0-9]+', s) is not None
+ 
+ 	# Recognize a class name token in an ontology prototype.
+ 	# ----------------------------------------------------------------------
+ 	@staticmethod
+ 	def is_class_name(s):
+ 		return re.fullmatch(r'[A-Z][A-Za-z0-9_]*', s) is not None
+ 
+ 	# Check persistent instances reachable from o.V
+ 	# ----------------------------------------------------------------------
+ 	def has_persistent_instances(cls):
+ 		target = cls.__proto__
+ 		visited = set()
+ 		stack = [o.services.Entity.ensure_value()]
+ 
+ 		while stack:
+ 			instance = stack.pop()
+ 
+ 			if instance.id in visited:
+ 				continue
+ 
+ 			visited.add(instance.id)
+ 			proto = type(instance).__proto__
+ 
+ 			if proto == target or proto.startswith(target + '.'):
+ 				return True
+ 
+ 			stack.extend(child for _, _, child in instance.__dependants__())
+ 
+ 			if isinstance(instance, o.Dict):
+ 				stack.extend(o.services.Entity.get(key_id) for key_id in instance.__items__)
+ 
+ 		return False
+ 
+ 	# Check external data against this type without constructing an O entity.
+ 	# ----------------------------------------------------------------------
+ 	def validate(
+ 		cls,
+ 		value  # Native data to validate against the declared type.
+ 	):
+ 		return o.JsonSchema.validate(cls.to_json_schema(), value)
+ 
+ 	# Export strict JSON schema
+ 	# ----------------------------------------------------------------------
+ 	def to_json_schema(cls):
+ 		return o.JsonSchema(cls)
+ 
+ 	# Export schema for LLM generation, excluding non-prompt fields.
+ 	# ----------------------------------------------------------------------
+ 	def to_prompt_schema(cls):
+ 		return o.PromptSchema(cls)
+ 
+ 	# Export JSON prompt example
+ 	# ----------------------------------------------------------------------
+ 	def to_prompt(cls):
+ 		return o.JsonPrompt(cls)
+ 
+ 	# Extend
+ 	# ----------------------------------------------------------------------
+ 	def extend(cls, __name__, __annotation__=None, **fields):
+ 		base_cls = (
+ 			cls.__class__.__embody__(__annotation__)
+ 			if __annotation__ is not None else cls
+ 		)
+ 		new_cls       = getattr(base_cls, __name__, None)
+ 		new_hash      = cls.__class__.__get_shape_hash__(fields, __annotation__)
+ 		shape_changed = new_cls is not None and new_cls.__shape_hash__ != new_hash
+ 
+ 		if shape_changed:
+ 			changes = o.services.Migration.prepare(new_cls, fields, __annotation__)
+ 
+ 		try:
+ 			if shape_changed:
+ 				with o.services.Memory.write():
+ 					o.services.Migration.apply(changes)
+ 					new_cls.__replace_fields__(fields, __annotation__)
+ 
+ 				for entity in tuple(o.services.Cache.entities.values()):
+ 					if isinstance(entity, new_cls):
+ 						o.services.Cache.unregister(entity)
+ 
+ 				o.services.Cache.unregister(new_cls)
+ 
+ 			if new_cls is None or shape_changed:
+ 				has_annotation = __annotation__ is not None
+ 				bases          = (cls, __annotation__) if has_annotation else (cls,)
+ 				namespace      = (
+ 					{'__is_runtime_defined__': True}
+ 					if shape_changed else {**fields, '__is_runtime_defined__': True}
+ 				)
+ 
+ 				new_cls = cls.__class__.__new__(cls.__class__, __name__, bases, namespace)
+ 
+ 				if new_cls.__shape_hash__ != new_hash:
+ 					new_cls.__shape_hash__ = new_hash
+ 					new_cls.__zone__.set('__shape_hash__', new_hash)
+ 
+ 		except BaseException as error:
+ 			if shape_changed:
+ 				raise SystemExit(f'Migration failed; restart required: {error}') from error
+ 			else:
+ 				raise
+ 
+ 		return new_cls
+diff --git a/root/tests/test_garbage.py b/root/tests/test_garbage.py
+--- a/root/tests/test_garbage.py
++++ b/root/tests/test_garbage.py
+@@ -1,443 +1,149 @@
+ # ==============================================================================
+ # TEST GARBAGE
+ # ==============================================================================
+-# Verify reference counting and collection of unreachable entities.
++# PURPOSE:
++# Verify rooted persistence across exclusive ontology reloads.
++#
++# RESPONSIBILITY BOUNDARIES:
++# Owns: Native graph and tree restart acceptance and root field regression.
++# Delegates: Persistent collection to the normal ontology startup path.
+ # ==============================================================================
+ 
+-import os
+-import shutil
+ import subprocess
+ import sys
+ import tempfile
+ 
+ from almasi import o
+ 
+ 
+-class GarbageInstance:
+-
+-	def __init__(self, id, proto, dependants=None):
+-		self.id = id
+-		self.__proto__ = proto
+-		self.dependants = dependants or []
+-
+-	def __dependants__(self):
+-		for dependant in self.dependants:
+-			if isinstance(dependant, tuple):
+-				yield dependant
+-			else:
+-				yield dependant.__proto__, dependant.__proto__, dependant
+-
+-
+ class TestGarbage(o.Tester):
+ 
+-	RUNTIME_PREFIX = 'o_garbage_'
+-
+-	# ----------------------------------------------------------------------
+-	@classmethod
+-	def _patch_memory(cls):
+-		temp_root = os.path.join(o.__path__, '__tmp__')
+-		root      = None
+-		state     = {
+-			'root'         : root,
+-			'old_data_dir' : o.DATA_DIR,
+-			'old_size_key' : o.MEMORY_SIZE,
+-		}
+-
+-		os.makedirs(temp_root, exist_ok=True)
+-		root = tempfile.mkdtemp(prefix='o_garbage_', dir=temp_root)
+-
+-		state['root'] = root
+-
+-		o.DATA_DIR    = os.path.join('__tmp__', os.path.basename(root))
+-		o.MEMORY_SIZE = 10485760
+-		cls._switch_store(o.DATA_DIR)
+-		state['memory']  = o.services.Memory
+-		state['garbage'] = o.services.Garbage
++	RUNTIME_PREFIX = 'o_garbage_'  # Isolate the inherited root field regression.
+ 
+-		return state
++	# ======================================================================
++	# PRIVATE METHODS
++	# ======================================================================
+ 
++	# Compare persisted identities across two independent native O runtimes.
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+-	def _restore_memory(cls, state):
+-		o.DATA_DIR = state['old_data_dir']
+-		o.MEMORY_SIZE = state['old_size_key']
+-		cls._switch_store(o.DATA_DIR)
+-
+-		if os.path.isdir(state['root']):
+-			shutil.rmtree(state['root'])
++	def _check_restart(cls, tree_mode):
++		source = '''
++import json
++import os
++import sys
+ 
+-	# ----------------------------------------------------------------------
+-	@classmethod
+-	def _instance(cls, id, proto, dependants=None):
+-		return GarbageInstance(id, proto, dependants)
++from types import SimpleNamespace
+ 
+-	# ----------------------------------------------------------------------
+-	@classmethod
+-	def test_link_sets_refcount_and_removes_garbage(cls):
+-		state = cls._patch_memory()
++from almasi import o
+ 
+-		try:
+-			garbage = state['garbage']
+-			instance = cls._instance(10, 'o.T.Node._0')
++directory, mode, topology = sys.argv[1:]
++type(o).__app__ = SimpleNamespace(__lib_path__=directory)
++o.start(path=os.path.join(directory, 'ontology'), tree_mode=topology == 'tree')
+ 
+-			garbage.garbage.set(instance.id, instance.__proto__)
+-			garbage.on_instance_link(instance)
++if mode == 'create':
++	kept  = o.Dict({'value': 7})
++	items = o.List([kept])
+ 
+-			assert garbage.refcounts.get(instance.id, 0) == 1
+-			assert garbage.garbage.has(instance.id) == False
+-		finally:
+-			cls._restore_memory(state)
++	if not o.TREE_MODE:
++		items.append(kept)
+ 
+-	# ----------------------------------------------------------------------
+-	@classmethod
+-	def test_duplicate_links_do_not_duplicate_dependant_liveness(cls):
+-		state = cls._patch_memory()
++	o.V.gc_items = items
++	o.V.gc_dict  = o.Dict({'key': 11})
+ 
+-		try:
+-			garbage = state['garbage']
+-			child   = cls._instance(11, 'o.T.Child._0')
+-			parent  = cls._instance(12, 'o.T.Parent._0', [child])
++	dict_bytes = o.services.Memory.get(f'{o.V.gc_dict.__proto__}.__items__')
++	key_id     = int.from_bytes(dict_bytes[:8], 'little')
+ 
+-			garbage.on_instance_link(parent)
+-			garbage.on_instance_link(parent)
++	detached = o.Dict({'lost': 3})
++	o.V.gc_detached = detached
++	del o.V.gc_detached
+ 
+-			assert garbage.refcounts.get(parent.id, 0) == 2
+-			assert garbage.refcounts.get(child.id, 0) == 1
+-		finally:
+-			cls._restore_memory(state)
++	rogue = o.List([o.Dict({'unpublished': 5})])
++	lost  = [detached.id, rogue.id, rogue[0].id]
+ 
+-	# ----------------------------------------------------------------------
+-	@classmethod
+-	def test_unlink_two_to_one_keeps_dependants_alive(cls):
+-		state = cls._patch_memory()
++	if not o.TREE_MODE:
++		first  = o.List([])
++		second = o.List([first])
++		first.append(second)
++		lost.extend((first.id, second.id))
+ 
+-		try:
+-			garbage = state['garbage']
+-			child   = cls._instance(13, 'o.T.Child._1')
+-			parent  = cls._instance(14, 'o.T.Parent._1', [child])
++	# Legacy GC metadata is not part of the persistent graph.
++	# --------------------------------------------------------------
++	o.services.Memory.set('garbage/legacy', 1, ())
++	o.services.Memory.set('garbage/counts/123', 2, ())
++	o.services.Memory.set('garbage/retained/old-session/1', [123], ())
+ 
+-			garbage.on_instance_link(parent)
+-			garbage.on_instance_link(parent)
+-			garbage.on_instance_unlink(parent)
++	with open(os.path.join(directory, 'ids.json'), 'w', encoding='utf-8') as stream:
++		json.dump({'kept': kept.id, 'key': key_id, 'lost': lost}, stream)
++else:
++	with open(os.path.join(directory, 'ids.json'), encoding='utf-8') as stream:
++		ids = json.load(stream)
+ 
+-			assert garbage.refcounts.get(parent.id, 0) == 1
+-			assert garbage.refcounts.get(child.id, 0) == 1
+-			assert garbage.garbage.has(parent.id) == False
+-			assert garbage.garbage.has(child.id) == False
+-		finally:
+-			cls._restore_memory(state)
++	assert not o.services.Memory.has('garbage/legacy')
++	assert not o.services.Memory.has('garbage/counts/123')
++	assert not o.services.Memory.has('garbage/retained/old-session/1')
++	assert not any(o.services.Memory.has(f'garbage/counts/{identifier}') for identifier in ids['lost'])
++	assert any(ids == [o.V.id] for _, ids in o.services.Memory.items('garbage/retained/'))
++	assert o.V.gc_items[0].id == ids['kept']
++	assert o.V.gc_items[0]['value'] == 7
++	assert o.V.gc_dict['key'] == 11
++	assert o.services.Id.has(ids['key'])
++	assert not any(o.services.Id.has(identifier) for identifier in ids['lost'])
+ 
+-	# ----------------------------------------------------------------------
+-	@classmethod
+-	def test_unlink_one_to_zero_marks_garbage_and_unlinks_dependants(cls):
+-		state = cls._patch_memory()
++	if o.TREE_MODE:
++		assert o.V.gc_items[0].parent is o.V.gc_items
++		assert not any(o.services.Memory.has(f'tree/parents/{identifier}') for identifier in ids['lost'])
++	else:
++		assert o.V.gc_items[0] is o.V.gc_items[1]
+ 
+-		try:
+-			garbage = state['garbage']
+-			child   = cls._instance(15, 'o.T.Child._2')
+-			parent  = cls._instance(16, 'o.T.Parent._2', [child])
++	assert o.Dict is type(o.V.gc_dict)
++'''
+ 
+-			garbage.on_instance_link(parent)
+-			garbage.on_instance_unlink(parent)
++		with tempfile.TemporaryDirectory(prefix='o_gc_restart_') as directory:
++			for mode in ('create', 'verify'):
++				result = subprocess.run(
++					[sys.executable, '-c', source, directory, mode, 'tree' if tree_mode else 'graph'],
++					capture_output = True,
++					text           = True,
++					timeout        = 30,
++				)
++				assert result.returncode == 0, result.stdout + result.stderr
+ 
+-			assert garbage.refcounts.get(parent.id, 0) == 0
+-			assert garbage.refcounts.get(child.id, 0) == 0
+-			assert garbage.garbage.get(parent.id) == parent.__proto__
+-			assert garbage.garbage.get(child.id) == child.__proto__
+-		finally:
+-			cls._restore_memory(state)
++	# ======================================================================
++	# PUBLIC METHODS
++	# ======================================================================
+ 
++	# Retain only the graph reachable from the persistent root after a reload.
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+-	def test_unlink_at_zero_does_not_go_negative(cls):
+-		state = cls._patch_memory()
+-
+-		try:
+-			garbage = state['garbage']
+-			instance = cls._instance(17, 'o.T.Node._1')
+-
+-			garbage.on_instance_unlink(instance)
+-
+-			assert garbage.refcounts.get(instance.id, 0) == 0
+-			assert garbage.garbage.get(instance.id) == instance.__proto__
+-		finally:
+-			cls._restore_memory(state)
++	def test_graph_restart(cls):
++		cls._check_restart(False)
+ 
++	# Preserve tree ownership and dictionary keys while reclaiming detached trees.
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+-	def test_nested_liveness_propagates_only_on_boundary(cls):
+-		state = cls._patch_memory()
+-
+-		try:
+-			garbage = state['garbage']
+-			leaf    = cls._instance(18, 'o.T.Leaf._0')
+-			child   = cls._instance(19, 'o.T.Child._3', [leaf])
+-			parent  = cls._instance(20, 'o.T.Parent._3', [child])
+-
+-			garbage.on_instance_link(parent)
+-			garbage.on_instance_link(child)
+-			garbage.on_instance_unlink(parent)
+-
+-			assert garbage.refcounts.get(parent.id, 0) == 0
+-			assert garbage.refcounts.get(child.id, 0) == 1
+-			assert garbage.refcounts.get(leaf.id, 0) == 1
+-			assert garbage.garbage.get(parent.id) == parent.__proto__
+-			assert garbage.garbage.has(child.id) == False
+-			assert garbage.garbage.has(leaf.id) == False
+-		finally:
+-			cls._restore_memory(state)
++	def test_tree_restart(cls):
++		cls._check_restart(True)
+ 
+ 	# ----------------------------------------------------------------------
+ 	@classmethod
+ 	def test_root_value_allows_ad_hoc_regular_attrs(cls):
+ 		state = cls._patch_runtime()
+ 
+ 		try:
+ 			value = o.services.Entity.ensure_value()
+ 			value.foo = 1
+ 
+ 			assert value.foo == 1
+ 			assert value.__class__._.foo.type is o.Int
+ 			assert o.services.Memory.has(f'{value.__proto__}.foo') == True
+ 
+ 			del value.foo
+ 
+ 			assert o.services.Memory.has(f'{value.__proto__}.foo') == False
+ 			assert value.__class__.__has_field__('foo') == False
+ 		finally:
+ 			cls._restore_runtime(state)
+ 
+-	# ----------------------------------------------------------------------
+-	@classmethod
+-	def test_attr_mutation_updates_garbage_refcounts(cls):
+-		state = cls._patch_runtime()
+-
+-		try:
+-			garbage   = o.services.Garbage
+-			root_name = os.path.basename(state['root'])
+-			Node      = o.T.extend(f'GarbageAttrNode_{root_name}')
+-			Owner     = o.T.extend(f'GarbageAttrOwner_{root_name}', child=o.F(Node, default=None))
+-			Root      = o.T.extend(f'GarbageAttrRoot_{root_name}', owner=Owner)
+-			owner     = Owner()
+-			child     = Node()
+-			root      = Root(owner=owner)
+-			garbage.on_instance_link(root)
+-
+-			assert garbage.refcounts.get(owner.id, 0) > 0
+-
+-			owner.child = child
+-
+-			assert garbage.refcounts.get(child.id, 0) > 0
+-			assert garbage.garbage.has(child.id) == False
+-
+-			del owner.child
+-
+-			assert garbage.refcounts.get(child.id, 0) == 0
+-			assert garbage.garbage.get(child.id) == child.__proto__
+-		finally:
+-			cls._restore_runtime(state)
+-
+-	# ----------------------------------------------------------------------
+-	@classmethod
+-	def test_list_mutation_updates_garbage_refcounts(cls):
+-		state = cls._patch_runtime()
+-
+-		try:
+-			garbage   = o.services.Garbage
+-			root_name = os.path.basename(state['root'])
+-			Node      = o.T.extend(f'GarbageListNode_{root_name}')
+-			Root      = o.T.extend(f'GarbageListRoot_{root_name}', items=o.List)
+-			items     = o.List([])
+-			old       = Node()
+-			new       = Node()
+-			root      = Root(items=items)
+-			garbage.on_instance_link(root)
+-
+-			items.append(old)
+-
+-			assert garbage.refcounts.get(items.id, 0) > 0
+-			assert garbage.refcounts.get(old.id, 0) > 0
+-
+-			items[0] = new
+-
+-			assert garbage.refcounts.get(old.id, 0) == 0
+-			assert garbage.garbage.get(old.id) == old.__proto__
+-			assert garbage.refcounts.get(new.id, 0) > 0
+-
+-			del items[0]
+-
+-			assert garbage.refcounts.get(new.id, 0) == 0
+-			assert garbage.garbage.get(new.id) == new.__proto__
+-		finally:
+-			cls._restore_runtime(state)
+-
+-	# ----------------------------------------------------------------------
+-	@classmethod
+-	def test_dict_mutation_updates_garbage_refcounts(cls):
+-		state = cls._patch_runtime()
+-
+-		try:
+-			garbage   = o.services.Garbage
+-			root_name = os.path.basename(state['root'])
+-			Node      = o.T.extend(f'GarbageDictNode_{root_name}')
+-			Root      = o.T.extend(f'GarbageDictRoot_{root_name}', items=o.Dict)
+-			items     = o.Dict({})
+-			old       = Node()
+-			new       = Node()
+-			root      = Root(items=items)
+-			garbage.on_instance_link(root)
+-
+-			items['a'] = old
+-
+-			assert garbage.refcounts.get(items.id, 0) > 0
+-			assert garbage.refcounts.get(old.id, 0) > 0
+-
+-			items['a'] = new
+-
+-			assert garbage.refcounts.get(old.id, 0) == 0
+-			assert garbage.garbage.get(old.id) == old.__proto__
+-			assert garbage.refcounts.get(new.id, 0) > 0
+-
+-			del items['a']
+-
+-			assert garbage.refcounts.get(new.id, 0) == 0
+-			assert garbage.garbage.get(new.id) == new.__proto__
+-		finally:
+-			cls._restore_runtime(state)
+-
+-	# ----------------------------------------------------------------------
+-	@classmethod
+-	def test_collect_removes_garbage_rooms_and_clears_garbage(cls):
+-		state = cls._patch_memory()
+-
+-		try:
+-			memory = state['memory']
+-			garbage = state['garbage']
+-			proto = 'o.T.Node._2'
+-			other_proto = 'o.T.Node._20'
+-			id = 26
+-
+-			memory.set(proto, True, 0)
+-			memory.set(f'{proto}.name', 7, 0)
+-			memory.set(other_proto, True, 0)
+-			memory.set(f'{other_proto}.name', 20, 0)
+-			memory.set('o.T.Other._0', True, 0)
+-			garbage.garbage.set(id, proto)
+-
+-			garbage.collect()
+-
+-			assert memory.has(proto) == False
+-			assert memory.has(f'{proto}.name') == False
+-			assert memory.has(other_proto) == True
+-			assert memory.has(f'{other_proto}.name') == True
+-			assert memory.has('o.T.Other._0') == True
+-			assert garbage.garbage.has(id) == False
+-		finally:
+-			cls._restore_memory(state)
+-
+-	# ----------------------------------------------------------------------
+-	@classmethod
+-	def test_collect_removes_existing_garbage(cls):
+-		state = cls._patch_memory()
+-
+-		try:
+-			memory = state['memory']
+-			garbage = state['garbage']
+-			proto = 'o.T.Node._3'
+-			id = 27
+-
+-			memory.set(proto, True, 0)
+-			memory.set(f'{proto}.name', 7, 0)
+-			garbage.garbage.set(id, proto)
+-
+-			garbage.collect()
+-
+-			assert memory.has(proto) == False
+-			assert memory.has(f'{proto}.name') == False
+-			assert garbage.garbage.has(id) == False
+-		finally:
+-			cls._restore_memory(state)
+-
+-
+-	# TODO(Garbage refactor, PR #18): Re-enable this restart test when persistence
+-	# follows the design in docs/future.drastic_speedup.md (PR #18 branch).
+-	# Unattached roots and detached descendants
+-	# currently survive restart; retained descendants must still survive.
+-	# This is a known runtime defect, not a changed persistence contract.
+-	# # Verify unretained objects disappear after a fresh process opens LMDB.
+-	# # ----------------------------------------------------------------------
+-	# @classmethod
+-	# def test_unattached_tree_is_collected_after_restart(cls):
+-	# 	with tempfile.TemporaryDirectory(prefix='o_garbage_restart_') as directory:
+-	# 		source = '''
+-	# import json
+-	# import os
+-	# import sys
+-
+-	# from types import SimpleNamespace
+-	# from almasi import o
+-
+-	# type(o).__app__ = SimpleNamespace(__lib_path__=sys.argv[1])
+-	# o.start(path=os.path.join(sys.argv[1], 'ontology'))
+-
+-	# if sys.argv[2] == 'create':
+-	# rogue_child = o.Dict({})
+-	# rogue       = o.Dict({'child': rogue_child})
+-	# kept_child    = o.Dict({})
+-	# kept          = o.Dict({'child': kept_child})
+-	# removed_child = o.Dict({})
+-	# removed       = o.Dict({'child': removed_child})
+-	# o.V.gc_retained = kept
+-	# o.V.gc_removed  = removed
+-	# del o.V.gc_removed
+-
+-	# objects = {
+-	# 	'rogue'        : (rogue.id, rogue.__proto__),
+-	# 	'rogue_child'  : (rogue_child.id, rogue_child.__proto__),
+-	# 	'kept'         : (kept.id, kept.__proto__),
+-	# 	'kept_child'   : (kept_child.id, kept_child.__proto__),
+-	# 	'removed'      : (removed.id, removed.__proto__),
+-	# 	'removed_child': (removed_child.id, removed_child.__proto__),
+-	# }
+-
+-	# with open(os.path.join(sys.argv[1], 'objects.json'), 'w', encoding='utf-8') as file:
+-	# 	json.dump(objects, file)
+-	# else:
+-	# with open(os.path.join(sys.argv[1], 'objects.json'), encoding='utf-8') as file:
+-	# 	objects = json.load(file)
+-
+-	# present = {}
+-
+-	# for name, (id, proto) in objects.items():
+-	# 	present[name] = o.services.Memory.has(proto)
+-	# 	print(f'{name}: id={id}, present={present[name]}', flush=True)
+-
+-	# assert present['kept'], 'Object linked to o.V disappeared'
+-	# assert present['kept_child'], 'Child linked through o.V disappeared'
+-	# assert not present['removed'], 'Object detached from o.V survived restart'
+-	# assert not present['removed_child'], 'Child detached through o.V survived restart'
+-	# assert not present['rogue'], 'ROGUE: unattached object survived restart'
+-	# assert not present['rogue_child'], 'ROGUE: unattached child survived restart'
+-
+-	# o.services.Memory.env.close()
+-	# '''
+-	# 		environment = dict(os.environ)
+-	# 		environment['PYTHONPATH'] = os.pathsep.join((
+-	# 			os.path.dirname(o.__lib_file__),
+-	# 			os.path.join(os.path.dirname(os.path.dirname(o.__lib_file__)), 'almasi'),
+-	# 		))
+-
+-	# 		for mode in ('create', 'verify'):
+-	# 			result = subprocess.run(
+-	# 				[sys.executable, '-c', source, directory, mode],
+-	# 				env            = environment,
+-	# 				capture_output = True,
+-	# 				text           = True,
+-	# 				timeout        = 30,
+-	# 			)
+-	# 			assert result.returncode == 0, result.stdout + result.stderr
+-
+-
+-
+ if __name__ == '__main__':
+ 	TestGarbage.run()
