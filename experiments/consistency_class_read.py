@@ -59,7 +59,7 @@ def apply_candidate(path):
 # Install an ordinary source-backed class in the job-owned copy.
 # ----------------------------------------------------------------------
 def install_source():
-	root = os.path.join(os.environ['ALMASI_PATH'], 'almasi.o', 'tests_runtime')
+	root = os.path.join(o.__path__, 'tests_runtime')
 	os.makedirs(root, exist_ok=True)
 	path = os.path.join(root, 'cold_source_version_class.py')
 	assert not os.path.exists(path)
