@@ -242,6 +242,93 @@ def verify_reader_boundary():
 	print('P10: native LMDB reader table observes another thread without O hot-path instrumentation; exclusive writer and empty initial census do not exclude a later native reader', flush=True)
 
 
+# Acquire the already canonical wrapper without any storage transaction.
+# ----------------------------------------------------------------------
+def hold_cached(identifier, admit, acquired, release, held, errors):
+	try:
+		assert admit.wait(TIMEOUT)
+		memory = o.services.Memory
+		assert not memory.read().depth and not memory.write().depth
+		entity = o.services.Entity.get(identifier)
+		assert entity is o.services.Cache.entities[identifier]
+		assert not memory.read().depth and not memory.write().depth
+		held.append(entity)
+		acquired.set()
+		assert release.wait(TIMEOUT)
+	except BaseException as error:
+		errors.append(error)
+		acquired.set()
+
+
+# Schedule an ordinary cache hit after the selected P5 census is complete.
+# This callback is an experimental interleaving, not a production API.
+# ----------------------------------------------------------------------
+def observe_before_hit(identifier, admit, acquired, held, errors, records):
+	o.services.Cache.invalidate(records.keys())
+	identities = set(records)
+	snapshots  = get_snapshot_roots(identities)
+	assert snapshots is not None
+	roots = snapshots | get_cache_roots(identities)
+	assert identifier not in roots
+	assert not get_active_readers()
+	admit.set()
+	assert acquired.wait(TIMEOUT)
+	assert not errors, errors
+	assert len(held) == 1
+	assert identifier in get_cache_roots(identities)
+	assert not get_active_readers()
+
+	return roots, None
+
+
+# Distinguish live ownership from storage activity, using one canonical instance.
+# ----------------------------------------------------------------------
+def verify_cached_boundary():
+	memory = o.services.Memory
+	node   = o.T()
+	identifier, proto, address = node.id, node.__proto__, id(node)
+
+	# Positive: the same existing P5 algorithm preserves a reference
+	# acquired before census and collects it after ordinary release.
+	# --------------------------------------------------------------
+	assert identifier not in sweep()
+	assert o.services.Cache.entities[identifier] is node
+	del node
+	assert identifier in collect_at_boundary()
+	assert not memory.has(proto)
+
+	node = o.T()
+	identifier, proto, address = node.id, node.__proto__, id(node)
+	del node
+
+	admit    = Event()
+	acquired = Event()
+	release  = Event()
+	held     = []
+	errors   = []
+	worker   = Thread(target=hold_cached, args=(identifier, admit, acquired, release, held, errors))
+	worker.start()
+
+	try:
+		result = sweep(observe=partial(observe_before_hit, identifier, admit, acquired, held, errors))
+		assert identifier in result
+		assert len(held) == 1 and id(held[0]) == address
+		assert held[0].id == identifier
+		assert held[0].__proto__ == proto
+		assert not memory.has(proto)
+		assert not o.services.Id.has(identifier)
+		assert identifier not in o.services.Cache.entities
+		assert proto not in o.services.Cache.entities
+		assert not get_active_readers()
+	finally:
+		release.set()
+		worker.join(timeout=TIMEOUT)
+
+	assert not worker.is_alive()
+	assert not errors, errors
+	print('P13 NEGATIVE: one already-canonical Cache hit after the P5 root census produced a live wrapper with a deleted record; no reader or writer was required for acquisition; closed checkpoint positive control passed', flush=True)
+
+
 # Read actual committed storage rather than trusting a cached entity lookup.
 # ----------------------------------------------------------------------
 def get_state():
@@ -751,7 +838,9 @@ def run(directory, mode, arguments):
 			o.start(path=path, tree_mode=True if mode == 'candidate-tree' else None)
 
 			try:
-				if mode == 'candidate-boundary':
+				if mode == 'candidate-cached-boundary':
+					verify_cached_boundary()
+				elif mode == 'candidate-boundary':
 					verify_reader_boundary()
 					verify_boundary()
 				elif mode == 'candidate-legacy':
@@ -847,3 +936,6 @@ if __name__ == '__main__':
 
 		with tempfile.TemporaryDirectory(prefix='o_minimal_gc_p11_readonly_') as directory:
 			subprocess.run([sys.executable, __file__, directory, 'candidate-readonly'], check=True, timeout=120)
+
+		with tempfile.TemporaryDirectory(prefix='o_minimal_gc_p13_cached_') as directory:
+			subprocess.run([sys.executable, __file__, directory, 'candidate-cached-boundary'], check=True, timeout=120)
