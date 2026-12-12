@@ -4,13 +4,14 @@ import subprocess
 import sys
 import tempfile
 
-from threading     import Event, Thread
+from threading     import Event, Thread, current_thread
 from unittest.mock import patch
 
 import lmdb
 
 from almasi import o
 
+from consistency_batch_publication import ObservedLock
 from consistency_class_read import apply_candidate as class_read
 from consistency_direct_identity import apply_candidate as direct_identity
 from consistency_exact_source import apply_candidate as exact_source
@@ -114,7 +115,7 @@ def same(held):
 # ----------------------------------------------------------------------
 def report(label, actual, expected, **extra):
 	mismatch = [key for key in expected if actual[key] != expected[key]]
-	print(label + ' ' + json.dumps({'actual': actual, 'expected': expected, 'mismatch': mismatch, **extra}), flush=True)
+	print(label + ' ' + json.dumps({'actual': actual, 'expected': expected, 'mismatch': mismatch, **extra}, default=repr), flush=True)
 
 
 # Hold actual IPC delivery until the independent reader has observed the commit.
@@ -229,29 +230,85 @@ def hold_write(held, entered, release, failures, abort):
 		failures.append(repr(error))
 
 
+# Observe one native read at a time; record actual contention separately.
+# ----------------------------------------------------------------------
+def read_other(held, key, operation, finished, values, failures):
+	try:
+		values[key] = operation()
+	except BaseException as error:
+		failures[key] = repr(error)
+	finally:
+		finished.set()
+
+
+# Observe the lock acquisition of each reader, without delaying its owner.
+# ----------------------------------------------------------------------
+class ReaderLock(ObservedLock):
+	def __init__(self, lock, events):
+		super().__init__(lock, Event())
+		self.events = events
+
+	def acquire(self):
+		if not self.lock.acquire(blocking=False):
+			name = current_thread().name
+			if name in self.events:
+				self.events[name].set()
+			self.lock.acquire()
+
+
 # Compare a held reader's view to the independent committed snapshot.
 # ----------------------------------------------------------------------
 def local(directory, meta, abort):
 	start(directory, False)
 	held = hold(meta)
 	assert observe(held) == OLD
+	record, sequence, mapping, atom = held
+	memory = o.services.Memory
 	entered = Event()
 	release = Event()
 	failures = []
+	workers = []
+	values = {}
+	read_errors = {}
+	events = {key: Event() for key in OLD}
+	if '_publication_lock' in memory.__dict__:
+		memory._publication_lock = ReaderLock(memory._publication_lock, events)
+
 	worker = Thread(target=hold_write, args=(held, entered, release, failures, abort))
 	worker.start()
 	try:
 		assert entered.wait(timeout=TIMEOUT), failures
 		actual = json.loads(run_child(directory, 'raw', json.dumps(meta)).split('RAW ')[-1])
 		assert actual == OLD, actual
-		report('OTHER_THREAD', observe(held), actual, abort=abort, same_identity=same(held))
+		for key, operation in (
+			('field', lambda: record.first),
+			('list', lambda: list(sequence)),
+			('dict', lambda: dict(mapping.items())),
+			('atom', lambda: o.services.Entity.value(atom.id)),
+			('root', lambda: o.V.signal),
+			('default', lambda: type(record).defaulted),
+		):
+			reader = Thread(name=key, target=read_other, args=(held, key, operation, events[key], values, read_errors))
+			workers.append(reader)
+			reader.start()
+			assert events[key].wait(timeout=TIMEOUT), key
+
+		blocked = [key for key in OLD if key not in values and key not in read_errors]
+		immediate = {key: values[key] for key in OLD if key in values}
+		report('OTHER_THREAD', immediate, {key: actual[key] for key in immediate}, abort=abort, blocked=blocked, errors=read_errors, same_identity=same(held))
 	finally:
 		release.set()
 		worker.join(timeout=TIMEOUT)
+		for reader in workers:
+			reader.join(timeout=TIMEOUT)
+
 	assert not worker.is_alive() and not failures, failures
+	assert all(not reader.is_alive() for reader in workers)
 	expected = OLD if abort else NEW
 	actual = json.loads(run_child(directory, 'raw', json.dumps(meta)).split('RAW ')[-1])
 	assert actual == expected, actual
+	if blocked:
+		report('UNBLOCKED', {key: values[key] for key in blocked if key in values}, {key: expected[key] for key in blocked if key in values}, abort=abort, errors=read_errors)
 	report('RESOLVED', observe(held), expected, abort=abort, same_identity=same(held))
 
 
