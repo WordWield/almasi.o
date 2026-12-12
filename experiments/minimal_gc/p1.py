@@ -5,6 +5,7 @@
 # Compare exclusive-startup reachability and expose remaining live obligations.
 # ==============================================================================
 
+import gc
 import json
 import os
 import re
@@ -14,8 +15,10 @@ import subprocess
 import sys
 import tempfile
 
-from types import SimpleNamespace
-from unittest.mock import patch
+from functools      import partial
+from types          import SimpleNamespace
+from unittest.mock  import patch
+from weakref        import WeakValueDictionary
 
 from almasi import o
 
@@ -128,11 +131,78 @@ def collect(self):
 		memory.unset_all('garbage/', ())
 
 
+# Let native Python lifetime own the same canonical aliases in this experiment.
+# ----------------------------------------------------------------------
+def initialize_weak_cache(initialize):
+	initialize()
+	o.services.Cache.entities = WeakValueDictionary()
+
+
+# Verify which obligations disappear with the strong cache, and which remain.
+# ----------------------------------------------------------------------
+def verify_weak_cache(directory):
+	type(o).__app__ = SimpleNamespace(__lib_path__=directory)
+	cache = o.services.Cache
+
+	with patch.object(cache, 'initialize', partial(initialize_weak_cache, cache.initialize)), patch.object(type(o.services.Garbage), 'on_instance_link', ignore_edge), patch.object(type(o.services.Garbage), 'on_instance_unlink', ignore_edge):
+		o.start(path=os.path.join(directory, 'ontology'))
+
+		try:
+			Node = o.T.extend('P12Node', child=o.F(o.T, default=None))
+			held = Node()
+			left = Node()
+			right = Node()
+			left.child = right
+			right.child = left
+			cycle = {left.id, right.id}
+			del left, right
+
+			pending = Node()
+			pending_id = pending.id
+			proto = pending.__proto__
+			holder = o.List([Node(), pending])
+			iterator = iter(holder)
+			next(iterator)
+			del holder[1]
+			del pending
+			gc.collect()
+
+			assert cycle.isdisjoint(cache.entities)
+			assert cache.entities[held.id] is held
+			assert cache.entities[held.__proto__] is held
+			assert o.services.Entity.get(held.id) is held
+
+			# An ID-only iterator still promises an entity after its wrapper
+			# has been reclaimed by Python. Weak-cache membership alone
+			# cannot authorize persistent deletion.
+			# --------------------------------------------------------------
+			assert pending_id not in cache.entities
+			assert proto not in cache.entities
+			assert o.services.Memory.has(proto)
+
+			with o.services.Memory.read() as memory:
+				records = get_records(memory)
+				assert pending_id in find_unreachable(memory, records, {held.id, holder.id})
+
+			assert next(iterator).id == pending_id
+			iterator.close()
+			print('P12: native weak aliases released cache-only cycles and preserved held identity, but a suspended iterator promised an ID absent from the weak registry')
+		finally:
+			o.services.Memory.env.close()
+
+
 # Measure actual native operations with only the existing GC hooks replaced.
 # ----------------------------------------------------------------------
 def measure(directory, topology, mode):
 	type(o).__app__ = SimpleNamespace(__lib_path__=directory)
-	o.start(path=os.path.join(directory, 'ontology'), tree_mode=topology == 'tree')
+	cache = o.services.Cache
+
+	if mode == 'weak_cache':
+		with patch.object(cache, 'initialize', partial(initialize_weak_cache, cache.initialize)):
+			o.start(path=os.path.join(directory, 'ontology'), tree_mode=topology == 'tree')
+	else:
+		o.start(path=os.path.join(directory, 'ontology'), tree_mode=topology == 'tree')
+
 	o.Timer.enabled = False
 	performance = runpy.run_path(BENCHMARK)['TestPerformance']
 
@@ -265,15 +335,20 @@ if __name__ == '__main__':
 
 		if action == 'measure':
 			measure(directory, topology, mode)
+		elif action == 'weak':
+			verify_weak_cache(directory)
 		else:
 			verify(directory, topology, mode)
 	else:
+		with tempfile.TemporaryDirectory(prefix='o_minimal_gc_p12_weak_') as directory:
+			print(run_child('weak', directory, 'graph', 'verify'), flush=True)
+
 		for topology in ('graph', 'tree'):
 			with tempfile.TemporaryDirectory(prefix='o_minimal_gc_correctness_') as directory:
 				print(run_child('verify', directory, topology, 'create'), flush=True)
 				print(run_child('verify', directory, topology, 'verify'), flush=True)
 
-			samples = {'baseline': [], 'no_accounting': []}
+			samples = {'baseline': [], 'no_accounting': [], 'weak_cache': []}
 
 			for round_index in range(ROUNDS):
 				order = tuple(samples) if round_index % 2 == 0 else tuple(reversed(samples))
@@ -290,3 +365,5 @@ if __name__ == '__main__':
 				before = statistics.median(run[operation] for run in samples['baseline'])
 				after  = statistics.median(run[operation] for run in samples['no_accounting'])
 				print(f'| {topology} | {operation} | {before:.3f} | {after:.3f} | {(after / before - 1) * 100:+.1f}% |')
+				weak = statistics.median(run[operation] for run in samples['weak_cache'])
+				print(f'P12 | {topology} | {operation} | strong {after:.3f} | weak {weak:.3f} | {(weak / after - 1) * 100:+.1f}% |')
