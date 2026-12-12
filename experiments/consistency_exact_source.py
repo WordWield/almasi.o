@@ -203,7 +203,6 @@ def check_views(directory, candidate):
 	same = sequence.__items__ is original[0] and mapping.__items__ is original[1]
 	assert same == candidate
 	print('FRESHNESS ' + json.dumps({'candidate': candidate, 'same_membership': same, 'median_us': median(samples), 'samples_us': samples}), flush=True)
-	print('READY', flush=True)
 	assert sys.stdin.readline().strip() == 'GO'
 
 	# A raw cached value is not evidence of its decoded view's provenance.
@@ -234,7 +233,6 @@ def run_views(directory, candidate):
 	process = subprocess.Popen([sys.executable, __file__, directory, 'views', str(int(candidate))], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 	try:
 		print('FRESHNESS ' + receive(process, 'FRESHNESS '), flush=True)
-		receive(process, 'READY')
 		run_child(directory, 'mutate-views')
 		signal(process, 'GO')
 		receive(process, 'PROVENANCE exact')
