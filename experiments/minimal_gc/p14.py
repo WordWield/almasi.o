@@ -17,7 +17,10 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import weakref
 
+from functools import partial
+from unittest.mock import patch
 from threading import Event, Thread
 from types     import SimpleNamespace
 
@@ -54,6 +57,16 @@ def project(directory):
 
 ''' + source[end:]
 	source = source.replace('Instance membership counts are restored by the still-open parent writer.', 'Retained identity rows are restored by the still-open parent writer.')
+	source = replace(source, '''						if memory.has(proto):
+							o.services.Garbage.retain(entity)
+
+							self.entities[identifier] = entity
+							self.entities[proto]      = entity
+						else:
+							raise LookupError(f'Instance missing during registration: {identifier}')''', '''						o.services.Garbage.retain(entity)
+
+						self.entities[identifier] = entity
+						self.entities[proto]      = entity''')
 
 	with open(path, 'w', encoding='utf-8') as stream:
 		stream.write(source)
@@ -116,6 +129,26 @@ def project(directory):
 
 ''' + source[end:]
 	source = replace(source, "\t\t\t\tmemory.unset(f'{self._COUNT_PREFIX}{identifier}', ())\n", '')
+	source = replace(source, '\t_evict     = None  # Native cache-exclusive release operation.', '\t_evict     = None  # Native cache-exclusive release operation.\n\t_sweep     = None  # Current writer while its root observations must remain valid.')
+	source = replace(source, "\t\t\t\t\tproto = memory.get(f'ids/{identifier}', None)", "\t\t\t\t\tproto = result.__proto__ if isinstance(result, o.T) else memory.get(f'ids/{identifier}', None)")
+	source = replace(source, "\t\t\t\t\tif isinstance(result, o.T):\n\t\t\t\t\t\tkey = f'{self._session}instance/{result.id}'", '''					late = self._sweep is memory
+
+					if late:
+						memory.failed = True
+
+					if isinstance(result, o.T):
+						name = f'{uuid4().hex}/' if late else ''
+						key  = f'{self._session}instance/{name}{result.id}' '''))
+	source = source.replace("{result.id}' \n", "{result.id}'\n")
+	source = replace(source, '\t\t\tself._release_cache(memory, roots, records)', '''			cached = records.keys() & o.services.Cache.entities.keys()
+
+			if cached:
+				o.services.Cache.invalidate(cached)
+
+			self._release_cache(memory, roots, records)''')
+	start = source.index('\t\t\t# Outgoing finalizers may have changed the graph during release.')
+	end   = source.index('\n\n\t\treturn removed', start)
+	source = source[:start] + '\t\t\tself._sweep = memory\n\t\t\ttry:\n' + '\n'.join('\t' + line if line else '' for line in source[start:end].rstrip().splitlines()) + '\n\t\t\tfinally:\n\t\t\t\tself._sweep = None\n' + source[end:]
 
 	with open(path, 'w', encoding='utf-8') as stream:
 		stream.write(source)
@@ -128,6 +161,19 @@ def project(directory):
 		assert '_restore_counts' not in source
 		assert 'self._counts' not in source
 		compile(source, name, 'exec')
+
+
+	# Only the old mechanism-specific assertion changes in the full native suite.
+	# --------------------------------------------------------------
+	path = os.path.join(directory, 'root/tests/test_garbage.py')
+
+	with open(path, encoding='utf-8') as stream:
+		source = stream.read()
+
+	source = replace(source, "assert o.services.Memory.get(f'garbage/counts/{o.V.id}') == 1", "assert any(ids == [o.V.id] for _, ids in o.services.Memory.items('garbage/retained/'))")
+
+	with open(path, 'w', encoding='utf-8') as stream:
+		stream.write(source)
 
 
 # Return committed obligations, not the local Zone cache.
@@ -306,6 +352,111 @@ def verify(o):
 	print('P14: canonical hot hits without commits, native snapshot survives cache eviction, release reclaims, escaped cold ownership survives rollback, aborted birth removed, cold acquisition excluded through deletion commit', flush=True)
 
 
+# Observe a successful acquisition triggered by an outgoing native finalizer.
+# ----------------------------------------------------------------------
+def capture(o, identifier, observed):
+	observed.append(o.services.Entity.get(identifier))
+
+
+# Reenter the real deletion operation once, before its original LMDB call.
+# ----------------------------------------------------------------------
+def acquire_during_unset(original, o, identifier, target, observed, batch, key, owner_id):
+	if key == target and not observed:
+		capture(o, identifier, observed)
+
+	original(batch, key, owner_id)
+
+
+# Verify outgoing and late reentry without a global execution gate.
+# ----------------------------------------------------------------------
+def verify_reentry(o):
+	garbage = o.services.Garbage
+	memory  = o.services.Memory
+	Node    = o.T.extend('P14Reentry', value=int)
+	node    = Node(value=23)
+	id      = node.id
+	proto   = node.__proto__
+	observed = []
+	holder   = set()
+
+	weakref.finalize(holder, capture, o, id, observed)
+	object.__setattr__(node, '_outgoing', holder)
+	del holder, node
+
+	assert id not in garbage.collect(set())
+	assert len(observed) == 1
+	assert observed[0].id == id and observed[0].value == 23
+	assert o.services.Entity.get(id) is observed[0]
+	observed.clear()
+	assert id in garbage.collect(set())
+	assert not memory.has(proto)
+
+	for phase in ('row', 'record'):
+		node = Node(value=31)
+		id, proto = node.id, node.__proto__
+		target = next(key for key, ids in get_rows(o).items() if '/instance/' in key and ids == [id]) if phase == 'row' else proto
+		del node
+
+		with memory.write() as batch:
+			batch_type = type(batch)
+
+		original = batch_type.unset
+		aborted  = False
+
+		with patch.object(batch_type, 'unset', partial(acquire_during_unset, original, o, id, target, observed)):
+			try:
+				garbage.collect(set())
+			except RuntimeError as error:
+				aborted = str(error) == 'Transaction aborted after an earlier failure'
+
+		assert aborted, phase
+		assert len(observed) == 1 and observed[0].id == id
+		assert observed[0].value == 31
+		assert memory.has(proto)
+		assert o.services.Entity.get(id) is observed[0]
+		assert o.services.Cache.entities[proto] is observed[0]
+		assert any('/instance/' in key and ids == [id] for key, ids in get_rows(o).items())
+		assert id not in garbage.collect(set())
+
+		observed.clear()
+		assert id in garbage.collect(set())
+		assert not memory.has(proto)
+
+	print('P14: outgoing finalizer rematerialization and late same-writer acquisition during row retirement and marker deletion conserved through rollback; eventual reclamation', flush=True)
+
+
+# Release cached field cycles without replacing externally reachable wrappers.
+# ----------------------------------------------------------------------
+def verify_cycles(o):
+	if not o.TREE_MODE:
+		Node  = o.T.extend('P14Cycle', child=o.F(o.T, default=None))
+		left  = Node()
+		right = Node()
+		left.child  = right
+		right.child = left
+		dead = {left.id, right.id}
+		assert left.child is right and right.child is left
+		del left, right
+
+		held  = Node()
+		other = Node()
+		held.child  = other
+		other.child = held
+		live = {held.id, other.id}
+		assert held.child is other and other.child is held
+
+		removed = o.services.Garbage.collect(set())
+		assert dead <= removed
+		assert live.isdisjoint(removed)
+		assert held.child is other and other.child is held
+		assert o.services.Entity.get(held.id) is held
+
+		del held, other
+		assert live <= o.services.Garbage.collect(set())
+		assert all(not o.services.Memory.has(f'ids/{identifier}') for identifier in dead | live)
+		print('P14: native cached field cycles reclaimed through existing Cache.invalidate, live cycle canonical, eventual reclamation', flush=True)
+
+
 # Hold a remote identity and native snapshot while a peer collects.
 # ----------------------------------------------------------------------
 def hold_peer(o):
@@ -362,6 +513,8 @@ def run(mode, directory, topology, library, arguments):
 	try:
 		if mode == 'verify':
 			verify(o)
+			verify_reentry(o)
+			verify_cycles(o)
 		elif mode == 'peer':
 			hold_peer(o)
 		elif mode == 'inspect':
@@ -382,14 +535,19 @@ def run(mode, directory, topology, library, arguments):
 # ----------------------------------------------------------------------
 def execute(library, mode, directory, topology, *arguments):
 	env = dict(os.environ, ALMASI_PATH=library)
-	return subprocess.run(
+	result = subprocess.run(
 		[sys.executable, __file__, mode, directory, topology, library, *arguments],
 		env            = env,
 		capture_output = True,
 		text           = True,
 		timeout        = 120,
-		check          = True,
-	).stdout
+	)
+
+	if result.returncode:
+		print(result.stdout + result.stderr, flush=True)
+		result.check_returncode()
+
+	return result.stdout
 
 
 # Verify independent process retention and eventual reclamation.
@@ -434,6 +592,15 @@ def compare(reference, core):
 			os.symlink(core, os.path.join(library, 'almasi.a'))
 
 		project(os.path.join(candidate, 'almasi.o'))
+
+		# Run the complete pinned native reference suite on the projected runtime.
+		# --------------------------------------------------------------
+		native = subprocess.run(
+			[sys.executable, '-u', os.path.join(candidate, 'almasi.o/root/test.py')],
+			env     = dict(os.environ, ALMASI_PATH=candidate),
+			timeout = 180,
+		)
+		native.check_returncode()
 
 		for topology in ('graph', 'tree'):
 			with tempfile.TemporaryDirectory(prefix='o_p14_verify_') as store:
