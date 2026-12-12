@@ -132,11 +132,6 @@ def patch_meta(source):
 		'\t\t\t\t\t\tentity = cls.__read__(name)',
 		'\t\t\t\t\t\tentity = cls.__read__(name)\n\t\t\t\t\t\to.services.Cache.register(entity)',
 	)
-	source = replace(
-		source,
-		"\t# Allocate",
-		'\n\t# Allocate',
-	)
 	return source
 
 
