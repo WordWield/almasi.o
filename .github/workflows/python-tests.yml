@@ -21,7 +21,7 @@ on:
 
 jobs:
   tests:
-    name: 'almasi.o: Native tests (Python ${{ matrix.python-version }})'
+    name: ${{ github.event_name == 'pull_request' && format('almasi.o:#{0}:Minimal GC P1-P14 (Python {1})', github.event.pull_request.number, matrix.python-version) || format('almasi.o:{0}:Minimal GC P1-P14 (Python {1})', github.ref_name, matrix.python-version) }}
     runs-on: self-hosted
     strategy:
       fail-fast: false
@@ -54,6 +54,8 @@ jobs:
           python_bin="$(command -v python${{ matrix.python-version }})"
           ci_root="$(mktemp -d "$RUNNER_TEMP/almasi-ci.XXXXXX")"
           echo "CI_ROOT=$ci_root" >> "$GITHUB_ENV"
+          mkdir -p "$ci_root/tmp"
+          echo "TMPDIR=$ci_root/tmp" >> "$GITHUB_ENV"
           "$python_bin" -m venv "$ci_root/venv"
           echo "$ci_root/venv/bin" >> "$GITHUB_PATH"
           "$ci_root/venv/bin/python" --version
@@ -64,18 +66,57 @@ jobs:
 
       - name: Expose the checked-out O library to Almasi
         run: |
-          ln -s "$GITHUB_WORKSPACE/o" "$CI_ROOT/almasi.o"
+          set -o pipefail
+          mkdir -p "$CI_ROOT/almasi.o"
+          git -C o archive HEAD | tar -x -C "$CI_ROOT/almasi.o"
           mkdir -p "$CI_ROOT/almasi.a"
           cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/almasi.a/"
 
       - name: Run isolated O tests
         env:
           ALMASI_PATH: ${{ env.CI_ROOT }}
-        run: python -u o/root/test.py
+        run: python -u "$CI_ROOT/almasi.o/root/test.py"
+
+      - name: Minimal GC P1-P12 native cache ownership comparison
+        env:
+          ALMASI_PATH: ${{ env.CI_ROOT }}
+        run: python -u "$CI_ROOT/almasi.o/experiments/minimal_gc/p1.py"
+
+      - name: Minimal GC P2 native ownership experiment
+        env:
+          ALMASI_PATH: ${{ env.CI_ROOT }}
+        run: python -u "$CI_ROOT/almasi.o/experiments/minimal_gc/p2.py"
+
+      - name: Minimal GC P3 lifetime admission experiment
+        env:
+          ALMASI_PATH: ${{ env.CI_ROOT }}
+        run: python -u "$CI_ROOT/almasi.o/experiments/minimal_gc/p3.py"
+
+      - name: Minimal GC P4-P13 unified sweep and cache-hit admission
+        env:
+          ALMASI_PATH: ${{ env.CI_ROOT }}
+        run: python -u "$CI_ROOT/almasi.o/experiments/minimal_gc/p4.py"
+
+      - name: P14 isolated unified retention and pinned reference comparison
+        env:
+          ALMASI_PATH: ${{ env.CI_ROOT }}
+        run: |
+          set -o pipefail
+          git -C o fetch --depth=1 origin 037668aead4f727164d9f22908d5eb3bde5955e8
+          mkdir -p "$CI_ROOT/p14-reference"
+          git -C o archive 037668aead4f727164d9f22908d5eb3bde5955e8 | tar -x -C "$CI_ROOT/p14-reference"
+          python -u "$CI_ROOT/almasi.o/experiments/minimal_gc/p14.py" "$CI_ROOT/p14-reference" "$CI_ROOT/almasi.a"
 
       - name: Clean isolated local environment
         if: always()
         run: |
           if [ -n "${CI_ROOT:-}" ]; then
-            rm -rf "$CI_ROOT"
+            case "$CI_ROOT" in
+              "$RUNNER_TEMP"/almasi-ci.*)
+                rm -rf "$CI_ROOT"
+                test ! -e "$CI_ROOT"
+                echo "Verified removal of job-owned CI directory: $CI_ROOT"
+                ;;
+              *) exit 1 ;;
+            esac
           fi
