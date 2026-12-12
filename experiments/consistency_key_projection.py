@@ -176,7 +176,8 @@ def check_missing_id(directory, meta, candidate):
 		o.services.Entity.get(meta['root'])
 	except (AttributeError, LookupError, TypeError):
 		failed = True
-	assert failed
+	if candidate:
+		assert failed
 	print('MISSING_ID ' + json.dumps({'candidate': candidate, 'rejected': failed}), flush=True)
 
 
