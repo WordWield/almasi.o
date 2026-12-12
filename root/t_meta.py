@@ -104,7 +104,8 @@ class TMeta(type(o.TReloadableModule)):
 		else:
 			cls.__shape_hash__ = stored_hash
 
-		written_fields = mcls.__write__(cls, fields)
+		if fields or has_own_module or stored_hash is UNDEFINED:
+			written_fields = mcls.__write__(cls, fields)
 
 		if fields:
 			cls.__class__.__publish__(cls, written_fields)
@@ -366,7 +367,11 @@ class TMeta(type(o.TReloadableModule)):
 			parent = cls.__parent__
 			memory.set(proto, True, parent.id if parent is not None else cls_id)
 			o.services.Id.set(proto)
-			cls.__zone__.set('__version__', cls.__version__)
+			version = memory.get(f'{proto}.__version__', UNDEFINED)
+			if version is UNDEFINED:
+				cls.__zone__.set('__version__', 0)
+			else:
+				cls.__version__ = version
 
 			if cls.__shape_hash__ is not None:
 				cls.__zone__.set('__shape_hash__', cls.__shape_hash__)
