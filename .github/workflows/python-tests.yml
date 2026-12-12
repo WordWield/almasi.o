@@ -21,7 +21,7 @@ on:
 
 jobs:
   tests:
-    name: ${{ github.event_name == 'pull_request' && format('almasi.o:#{0}:Minimal GC P1-P13 (Python {1})', github.event.pull_request.number, matrix.python-version) || format('almasi.o:{0}:Minimal GC P1-P13 (Python {1})', github.ref_name, matrix.python-version) }}
+    name: ${{ github.event_name == 'pull_request' && format('almasi.o:#{0}:Minimal GC P1-P14 (Python {1})', github.event.pull_request.number, matrix.python-version) || format('almasi.o:{0}:Minimal GC P1-P14 (Python {1})', github.ref_name, matrix.python-version) }}
     runs-on: self-hosted
     strategy:
       fail-fast: false
@@ -96,6 +96,16 @@ jobs:
         env:
           ALMASI_PATH: ${{ env.CI_ROOT }}
         run: python -u "$CI_ROOT/almasi.o/experiments/minimal_gc/p4.py"
+
+      - name: P14 isolated unified retention and pinned reference comparison
+        env:
+          ALMASI_PATH: ${{ env.CI_ROOT }}
+        run: |
+          set -o pipefail
+          git -C o fetch --depth=1 origin 037668aead4f727164d9f22908d5eb3bde5955e8
+          mkdir -p "$CI_ROOT/p14-reference"
+          git -C o archive 037668aead4f727164d9f22908d5eb3bde5955e8 | tar -x -C "$CI_ROOT/p14-reference"
+          python -u "$CI_ROOT/almasi.o/experiments/minimal_gc/p14.py" "$CI_ROOT/p14-reference" "$CI_ROOT/almasi.a"
 
       - name: Clean isolated local environment
         if: always()
