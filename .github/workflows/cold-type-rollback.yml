@@ -1,0 +1,61 @@
+name: O cold type rollback diagnostic
+run-name: 'almasi.o:${{ github.ref_name }}:Cold type rollback'
+on:
+  push:
+    branches: [experiment/multiprocess-write-consistency]
+    paths: ['experiments/consistency_cold_type_rollback.py']
+permissions:
+  contents: read
+concurrency:
+  group: cold-type-rollback-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  diagnostic:
+    name: 'almasi.o:${{ github.ref_name }}:Cold type rollback (Python 3.11)'
+    runs-on: self-hosted
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: o
+      - uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi
+          ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
+          path: loader
+      - uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.a
+          ref: 695a5d0ed54c3cee2b89f082b791b51c04b5220e
+          path: core
+      - name: Run isolated diagnostic
+        shell: bash
+        run: |
+          set -eu
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          work="$(mktemp -d "$RUNNER_TEMP/almasi-o-consistency.XXXXXX")"
+          echo "ALMASI_TEST_WORK=$work" >> "$GITHUB_ENV"
+          mkdir -p "$work/tmp" "$work/home" "$work/libraries/almasi.a" "$work/transport"
+          chmod 700 "$work/transport"
+          export TMPDIR="$work/tmp" HOME="$work/home" O_TRANSPORT_DIR="$work/transport"
+          python3.11 -m venv "$work/venv"
+          export PATH="$work/venv/bin:$PATH" ALMASI_PATH="$work/libraries"
+          python -m pip install ./loader -r ./core/requirements.txt -r ./o/requirements.txt
+          cp -a o "$work/baseline"
+          cp -a o "$work/candidate"
+          ln -s "$work/baseline" "$ALMASI_PATH/almasi.o"
+          cp -a core/a.py core/lib core/root core/plugins core/assets core/requirements.txt "$ALMASI_PATH/almasi.a/"
+          python -u o/experiments/consistency_cold_type_rollback.py
+      - name: Verify isolated test cleanup
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "${ALMASI_TEST_WORK:-}" ]; then
+            case "$ALMASI_TEST_WORK" in
+              "$RUNNER_TEMP"/almasi-o-consistency.*)
+                rm -rf -- "$ALMASI_TEST_WORK"
+                test ! -e "$ALMASI_TEST_WORK"
+                ;;
+              *) exit 1 ;;
+            esac
+          fi
