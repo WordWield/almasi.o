@@ -1,0 +1,84 @@
+name: O P60 lifetime diagnostic
+run-name: 'almasi.o:${{ github.ref_name }}:P60 native lifetime admission'
+on:
+  push:
+    branches: [experiment/multiprocess-write-consistency]
+    paths: ['experiments/consistency_p60_lifetime.py']
+permissions:
+  contents: read
+concurrency:
+  group: p60-native-lifetime-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  diagnostic:
+    name: 'almasi.o:${{ github.ref_name }}:P60 native lifetime admission (Python ${{ matrix.python }})'
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.13']
+    runs-on: self-hosted
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: o
+      - uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi
+          ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
+          path: loader
+      - uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.a
+          ref: 695a5d0ed54c3cee2b89f082b791b51c04b5220e
+          path: core
+      - uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.o
+          ref: 037668aead4f727164d9f22908d5eb3bde5955e8
+          path: frozen
+      - uses: actions/checkout@v4
+        with:
+          repository: WordWield/almasi.o
+          ref: e095735e1274164e95cc86f496a0010b928e9917
+          path: gc
+      - name: Run isolated diagnostic
+        shell: bash
+        run: |
+          set -eu
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          work="$(mktemp -d "$RUNNER_TEMP/almasi-o-consistency.XXXXXX")"
+          echo "ALMASI_TEST_WORK=$work" >> "$GITHUB_ENV"
+          mkdir -p "$work/tmp" "$work/home" "$work/libraries/almasi.a" "$work/transport"
+          chmod 700 "$work/transport"
+          export TMPDIR="$work/tmp" HOME="$work/home" O_TRANSPORT_DIR="$work/transport"
+          python${{ matrix.python }} -m venv "$work/venv"
+          export PATH="$work/venv/bin:$PATH" ALMASI_PATH="$work/libraries"
+          python -m pip install ./loader -r ./core/requirements.txt -r ./o/requirements.txt
+          cp -a o "$work/baseline"
+          cp -a frozen "$work/reference"
+          cp -a frozen "$work/candidate"
+          cp -a core/a.py core/lib core/root core/plugins core/assets core/requirements.txt "$ALMASI_PATH/almasi.a/"
+          python -c 'import runpy, sys; runpy.run_path("gc/experiments/minimal_gc/p14.py")["project"](sys.argv[1])' "$work/candidate"
+          for variant in master reference candidate; do
+            case "$variant" in
+              master) runtime="$work/baseline" ;;
+              *) runtime="$work/$variant" ;;
+            esac
+            ln -s "$runtime" "$ALMASI_PATH/almasi.o"
+            python -u o/experiments/consistency_p60_lifetime.py "$variant"
+            rm "$ALMASI_PATH/almasi.o"
+          done
+      - name: Verify isolated test cleanup
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "${ALMASI_TEST_WORK:-}" ]; then
+            case "$ALMASI_TEST_WORK" in
+              "$RUNNER_TEMP"/almasi-o-consistency.*)
+                rm -rf -- "$ALMASI_TEST_WORK"
+                test ! -e "$ALMASI_TEST_WORK"
+                ;;
+              *) exit 1 ;;
+            esac
+          fi
