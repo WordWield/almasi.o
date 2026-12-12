@@ -1,9 +1,9 @@
 name: O consistency boundary diagnostic
-run-name: 'almasi.o:${{ github.ref_name }}:Class and recursive identity boundaries'
+run-name: 'almasi.o:${{ github.ref_name }}:Class materialization by elimination'
 on:
   push:
     branches: [experiment/multiprocess-write-consistency]
-    paths: ['experiments/consistency_class_boundary.py']
+    paths: ['experiments/consistency_class_read.py']
 permissions:
   contents: read
 concurrency:
@@ -11,9 +11,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   diagnostic:
-    name: 'almasi.o:${{ github.ref_name }}:Class and recursive identity boundaries (Python 3.13)'
+    name: 'almasi.o:${{ github.ref_name }}:Class materialization by elimination (Python 3.13)'
     runs-on: self-hosted
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,9 +41,16 @@ jobs:
           python3.13 -m venv "$work/venv"
           export PATH="$work/venv/bin:$PATH" ALMASI_PATH="$work/libraries"
           python -m pip install ./loader -r ./core/requirements.txt -r ./o/requirements.txt
-          ln -s "$GITHUB_WORKSPACE/o" "$ALMASI_PATH/almasi.o"
+          cp -a o "$work/baseline"
+          cp -a o "$work/candidate"
+          ln -s "$work/baseline" "$ALMASI_PATH/almasi.o"
           cp -a core/a.py core/lib core/root core/plugins core/assets core/requirements.txt "$ALMASI_PATH/almasi.a/"
-          python -u o/experiments/consistency_class_boundary.py
+          python -u o/experiments/consistency_class_read.py master
+          rm "$ALMASI_PATH/almasi.o"
+          ln -s "$work/candidate" "$ALMASI_PATH/almasi.o"
+          python -u o/experiments/consistency_class_read.py patch "$work/candidate/root/t_meta.py"
+          python -u o/experiments/consistency_class_read.py candidate
+          python -u "$work/candidate/root/test.py"
       - name: Verify isolated test cleanup
         if: always()
         shell: bash
