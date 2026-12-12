@@ -1,9 +1,9 @@
 name: O consistency boundary diagnostic
-run-name: 'almasi.o:${{ github.ref_name }}:Dict key projection'
+run-name: 'almasi.o:${{ github.ref_name }}:Scoped write snapshot'
 on:
   push:
     branches: [experiment/multiprocess-write-consistency]
-    paths: ['experiments/consistency_key_projection.py']
+    paths: ['experiments/consistency_scoped_write.py']
 permissions:
   contents: read
 concurrency:
@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   diagnostic:
-    name: 'almasi.o:${{ github.ref_name }}:Dict key projection (Python 3.13)'
+    name: 'almasi.o:${{ github.ref_name }}:Scoped write snapshot (Python 3.13)'
     runs-on: self-hosted
     timeout-minutes: 12
     steps:
@@ -45,11 +45,11 @@ jobs:
           cp -a o "$work/candidate"
           ln -s "$work/baseline" "$ALMASI_PATH/almasi.o"
           cp -a core/a.py core/lib core/root core/plugins core/assets core/requirements.txt "$ALMASI_PATH/almasi.a/"
-          python -u o/experiments/consistency_key_projection.py master
+          python -u o/experiments/consistency_scoped_write.py master
           rm "$ALMASI_PATH/almasi.o"
           ln -s "$work/candidate" "$ALMASI_PATH/almasi.o"
-          python -u o/experiments/consistency_key_projection.py patch "$work/candidate/root/dict.py"
-          python -u o/experiments/consistency_key_projection.py candidate
+          python -u o/experiments/consistency_scoped_write.py patch "$work/candidate/root"
+          python -u o/experiments/consistency_scoped_write.py candidate
           python -u "$work/candidate/root/test.py"
       - name: Verify isolated test cleanup
         if: always()
