@@ -2,12 +2,14 @@
 import json
 import os
 import re
+import runpy
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 
+from importlib  import import_module
 from statistics import median
 
 TIMEOUT = 180
@@ -117,12 +119,9 @@ def incoming_count(identifier):
 # Invoke a previous witness with its own isolated ontology and process lifetime.
 # ----------------------------------------------------------------------
 def execute_case(directory, mode, *args):
-	from importlib import import_module
-
 	if mode == 'native':
 		os.execv(sys.executable, [sys.executable, os.path.join(os.environ['ALMASI_PATH'], 'almasi.o/root/test.py')])
 	elif mode in ('p14', 'peer'):
-		import runpy
 		p14 = runpy.run_path(os.environ['P14_SOURCE'])
 		library = os.environ['ALMASI_PATH']
 		if mode == 'p14':
@@ -130,14 +129,14 @@ def execute_case(directory, mode, *args):
 		else:
 			p14['verify_processes'](library, directory)
 	elif mode == 'birth':
-		import consistency_native_transaction as native
+		native = import_module('consistency_native_transaction')
 		native.check_birth(directory, True)
 	elif mode == 'projection':
-		import consistency_exact_source as exact
+		exact = import_module('consistency_exact_source')
 		meta = exact.run_child(directory, 'seed-projection').split('META ')[-1].strip()
 		print(exact.run_child(directory, args[0], meta), end='', flush=True)
 	elif mode == 'race':
-		import consistency_atomic_publication as atomic
+		atomic = import_module('consistency_atomic_publication')
 		meta = json.loads(atomic.run_child(directory, 'seed').split('META ')[-1])
 		atomic.TIMEOUT = 8
 		if args[0] == 'ready':
@@ -147,15 +146,15 @@ def execute_case(directory, mode, *args):
 		else:
 			atomic.check_race(directory, meta[args[0]], args[0], args[1:], True)
 	elif mode == 'allocator':
-		import consistency_class_read as classes
+		classes = import_module('consistency_class_read')
 		path = classes.install_source()
 		try:
 			classes.check_version(directory, args[0], True)
 		finally:
 			os.remove(path)
 	elif mode == 'generic':
-		import consistency_automatic_source as automatic
-		from almasi import o
+		automatic = import_module('consistency_automatic_source')
+		o         = import_module('almasi').o
 		root = os.path.join(o.__path__, automatic.FIXTURE_DIRECTORY)
 		os.makedirs(root, exist_ok=True)
 		try:
@@ -214,7 +213,7 @@ def run_suite(source, work):
 	for name, *args in WITNESSES:
 		print('CASE_BEGIN ' + name, flush=True)
 		with tempfile.TemporaryDirectory(prefix='o-consolidated-') as directory:
-			status, output = run_command([sys.executable, __file__, 'case', directory, *args], env, TIMEOUT)
+			status, output = run_command([sys.executable, os.path.join(destination, os.path.basename(__file__)), 'case', directory, *args], env, TIMEOUT)
 		print(output, end='', flush=True)
 		print('CASE_EXIT ' + json.dumps({'name': name, 'status': status}), flush=True)
 		if status:
@@ -242,7 +241,7 @@ def run_benchmark(work, benchmark):
 				command = [sys.executable, benchmark, '--size', str(SIZE), '--workload', 'expanded', '--_mode', mode, '--_json']
 				status, output = run_command(command, os.environ, TIMEOUT)
 				if status == 0:
-					row = json.loads(output.strip().splitlines()[-1])
+					row = json.loads([line for line in output.splitlines() if line.startswith('{')][-1])
 					samples[(mode, variant)].append(row)
 					print('STANDARD_SAMPLE ' + json.dumps({'round': round_index, 'mode': mode, 'variant': variant, 'values': row}), flush=True)
 				else:
