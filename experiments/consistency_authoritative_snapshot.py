@@ -134,7 +134,7 @@ def patch_meta(source):
 	)
 	source = replace(
 		source,
-		"\t\t\telse:\n\t\t\t\traise AttributeError(f'Field `{name}` is not defined on `{cls.__proto__}`')\n\t\t\t\n\t# Allocate",
+		"\t# Allocate",
 		'\n\t# Allocate',
 	)
 	return source
