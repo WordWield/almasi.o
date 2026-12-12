@@ -107,6 +107,16 @@ jobs:
           git -C o archive 037668aead4f727164d9f22908d5eb3bde5955e8 | tar -x -C "$CI_ROOT/p14-reference"
           python -u "$CI_ROOT/almasi.o/experiments/minimal_gc/p14.py" "$CI_ROOT/p14-reference" "$CI_ROOT/almasi.a"
 
+      - name: Verify exact master-derived GC candidate against master
+        env:
+          ALMASI_PATH: ${{ env.CI_ROOT }}
+        run: |
+          set -o pipefail
+          git -C o fetch --depth=1 origin 9379046a1bf77213b82520b473e207f3ba59d73f
+          mkdir -p "$CI_ROOT/gc-master"
+          git -C o archive 9379046a1bf77213b82520b473e207f3ba59d73f | tar -x -C "$CI_ROOT/gc-master"
+          python -u "$CI_ROOT/almasi.o/experiments/minimal_gc/candidate.py" "$CI_ROOT/gc-master" "$CI_ROOT/almasi.a"
+
       - name: Clean isolated local environment
         if: always()
         run: |
