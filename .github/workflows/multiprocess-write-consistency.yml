@@ -1,9 +1,9 @@
 name: O consistency boundary diagnostic
-run-name: 'almasi.o:${{ github.ref_name }}:Transaction-local identity necessity'
+run-name: 'almasi.o:${{ github.ref_name }}:Batch-owned instance publication'
 on:
   push:
     branches: [experiment/multiprocess-write-consistency]
-    paths: ['experiments/consistency_transaction_identity.py']
+    paths: ['experiments/consistency_batch_publication.py']
 permissions:
   contents: read
 concurrency:
@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   diagnostic:
-    name: 'almasi.o:${{ github.ref_name }}:Transaction-local identity necessity (Python 3.13)'
+    name: 'almasi.o:${{ github.ref_name }}:Batch-owned instance publication (Python 3.13)'
     runs-on: self-hosted
     timeout-minutes: 12
     steps:
@@ -45,12 +45,17 @@ jobs:
           cp -a o "$work/candidate"
           ln -s "$work/baseline" "$ALMASI_PATH/almasi.o"
           cp -a core/a.py core/lib core/root core/plugins core/assets core/requirements.txt "$ALMASI_PATH/almasi.a/"
-          python -u o/experiments/consistency_transaction_identity.py patch "$work/baseline/root" early
-          python -u o/experiments/consistency_transaction_identity.py early
+          python -u o/experiments/consistency_batch_publication.py master
+          cp -a o "$work/ungated"
+          rm "$ALMASI_PATH/almasi.o"
+          ln -s "$work/ungated" "$ALMASI_PATH/almasi.o"
+          python -u o/experiments/consistency_batch_publication.py patch "$work/ungated/root" ungated
+          python -u o/experiments/consistency_batch_publication.py ungated
           rm "$ALMASI_PATH/almasi.o"
           ln -s "$work/candidate" "$ALMASI_PATH/almasi.o"
-          python -u o/experiments/consistency_transaction_identity.py patch "$work/candidate/root" late
-          python -u o/experiments/consistency_transaction_identity.py late
+          python -u o/experiments/consistency_batch_publication.py patch "$work/candidate/root" gated
+          python -u o/experiments/consistency_batch_publication.py gated
+          python -u "$work/candidate/root/test.py"
       - name: Verify isolated test cleanup
         if: always()
         shell: bash
