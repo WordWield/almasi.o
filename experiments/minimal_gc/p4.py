@@ -86,6 +86,85 @@ def sweep(abort=False, startup=False):
 	return result
 
 
+# Reuse native transaction state at a caller-owned closed checkpoint.
+# Test only: MemoryBatch depth is not an approved public maintenance contract.
+# ----------------------------------------------------------------------
+def collect_at_boundary():
+	memory = o.services.Memory
+	result = None
+
+	if not memory.read().depth and not memory.write().depth:
+		result = sweep()
+
+	return result
+
+
+# Establish the distinction between the native batch and actual commit.
+# ----------------------------------------------------------------------
+def verify_boundary():
+	memory = o.services.Memory
+	Node   = o.T.extend('P9Node', value=int)
+	node   = Node(value=91)
+	identifier, proto, address = node.id, node.__proto__, id(node)
+	del node
+	before = get_state()
+
+	try:
+		with memory.write() as outer:
+			assert collect_at_boundary() is None
+			assert get_state() == before
+
+			# The unguarded P8 sweep joins the caller's transaction. Its
+			# return is not a durable deletion and its admission has ended.
+			# --------------------------------------------------------------
+			assert identifier in sweep()
+			assert not outer.has(proto)
+			assert identifier not in o.services.Cache.entities
+
+			with memory.read() as snapshot:
+				assert snapshot.has(proto)
+
+			raise RuntimeError('P9 outer rollback')
+	except RuntimeError as error:
+		assert str(error) == 'P9 outer rollback'
+	else:
+		raise AssertionError('Expected outer transaction rollback')
+
+	assert get_state() == before
+	assert id(o.services.Cache.entities[identifier]) == address
+	assert o.services.Cache.entities[proto] is o.services.Cache.entities[identifier]
+
+	with memory.read() as snapshot:
+		assert collect_at_boundary() is None
+		assert snapshot.has(proto)
+		assert identifier in sweep()
+		assert snapshot.has(proto)
+		assert identifier not in o.services.Cache.entities
+
+		# A still-open historical reader can rematerialize an identity
+		# that the now-committed deletion removed. No competing thread.
+		# --------------------------------------------------------------
+		ghost = o.services.Entity.get(proto)
+		assert ghost.id == identifier
+		assert ghost.value == 91
+		assert o.services.Cache.entities[identifier] is ghost
+
+	assert not memory.has(proto)
+	assert not o.services.Id.has(identifier)
+	assert o.services.Cache.entities[identifier] is ghost
+	print('P9 NEGATIVE: nested write returned before commit; historical read rematerialized a deleted record; both guarded calls deferred', flush=True)
+
+	# Isolate the positive control from the intentionally corrupted cache.
+	# Do not repair this witness by adding a GC-owned identity registry.
+	# --------------------------------------------------------------
+	other = Node(value=93)
+	other_id = other.id
+	del other
+	assert other_id in collect_at_boundary()
+	assert not o.services.Id.has(other_id)
+	print('P9: closed outermost checkpoint reclaimed independent record with existing MemoryBatch state; no mutation instrumentation', flush=True)
+
+
 # Read actual committed storage rather than trusting a cached entity lookup.
 # ----------------------------------------------------------------------
 def get_state():
@@ -513,7 +592,9 @@ def run(directory, mode, arguments):
 			o.start(path=path, tree_mode=True if mode == 'candidate-tree' else None)
 
 			try:
-				if mode == 'candidate-legacy':
+				if mode == 'candidate-boundary':
+					verify_boundary()
+				elif mode == 'candidate-legacy':
 					verify_migration(json.loads(arguments[0]))
 				elif mode == 'candidate-tree':
 					verify_tree()
@@ -593,3 +674,6 @@ if __name__ == '__main__':
 
 		with tempfile.TemporaryDirectory(prefix='o_minimal_gc_p8_legacy_') as directory:
 			verify_legacy(directory)
+
+		with tempfile.TemporaryDirectory(prefix='o_minimal_gc_p9_boundary_') as directory:
+			subprocess.run([sys.executable, __file__, directory, 'candidate-boundary'], check=True, timeout=120)
