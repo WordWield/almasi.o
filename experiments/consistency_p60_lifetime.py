@@ -72,7 +72,20 @@ def check(directory, topology, mode):
 		assert all(o.services.Entity.get(node.id) is node for node in nodes)
 		print('LOCAL ' + json.dumps({'mode': mode, 'topology': topology, 'retained': COUNT, 'ms': elapsed}), flush=True)
 
-		o.V.p60_members = o.List(nodes)
+		# Publish the empty owner first: master counts a newly rooted populated
+		# owner recursively, so that path is not an isolated last-edge control.
+		o.V.p60_members = o.List([])
+		holder = o.V.p60_members
+		with o.services.Memory.write():
+			for node in nodes:
+				holder.append(node)
+		del node, holder
+
+		if mode == 'master':
+			counts = [garbage.refcounts.get(identifier, 0) for identifier in expected]
+			print('HOLD_COUNTS ' + json.dumps({'topology': topology, 'min': min(counts), 'max': max(counts)}), flush=True)
+			assert all(count == 1 for count in counts)
+
 		elapsed = collect(o, mode)
 		assert inspect(o, identities) == expected
 		assert all(o.V.p60_members[index] is node for index, node in enumerate(nodes))
