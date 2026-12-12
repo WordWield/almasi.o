@@ -19,7 +19,10 @@ WITNESSES = (
 	('p14-tree', 'p14', 'tree'),
 	('p14-peer', 'peer'),
 	('p60-graph-tree', 'consistency_p60_lifetime.py', 'candidate'),
-	('disk-memory', 'consistency_disk_memory.py', 'projection'),
+	('disk-no-ipc', 'disk', 'remote', '0'),
+	('disk-delayed-ipc', 'disk', 'remote', '1'),
+	('disk-local-commit', 'disk', 'local', '0'),
+	('disk-local-abort', 'disk', 'local', '1'),
 	('pinned-read', 'consistency_authoritative_snapshot', 'check_pinned'),
 	('write-stale', 'multiprocess_write_consistency', 'experiment', 'stale'),
 	('write-fresh', 'multiprocess_write_consistency', 'experiment', 'fresh'),
@@ -36,6 +39,8 @@ WITNESSES = (
 	('cold-source', 'consistency_cold_type_rollback.py'),
 	('automatic-source', 'consistency_automatic_source.py', 'candidate'),
 	('generic-rollback', 'generic'),
+	('old-generic-handle', 'generic', 'old'),
+	('drop-publication', 'drop'),
 	('direct-readiness', 'race', 'ready'),
 	('self-key-cycle', 'race', 'cycle'),
 	('canonical-id-id', 'race', 'ordinary', 'id', 'id'),
@@ -128,6 +133,18 @@ def execute_case(directory, mode, *args):
 			p14['run']('verify', directory, args[0], library, [])
 		else:
 			p14['verify_processes'](library, directory)
+	elif mode == 'disk':
+		disk = import_module('consistency_disk_memory')
+		if args[0] == 'remote':
+			disk.remote(directory, bool(int(args[1])))
+		else:
+			meta = disk.run_child(directory, 'seed').split('META ')[-1].strip()
+			print(disk.run_child(directory, 'local', meta, args[1]), end='', flush=True)
+	elif mode == 'drop':
+		publication = import_module('consistency_transaction_identity')
+		meta = json.loads(publication.run_child(directory, 'seed-drop').split('DROP_META ')[-1])
+		publication.TIMEOUT = 8
+		publication.check_drop(directory, meta)
 	elif mode == 'birth':
 		native = import_module('consistency_native_transaction')
 		native.check_birth(directory, True)
@@ -161,11 +178,15 @@ def execute_case(directory, mode, *args):
 			for name, source in automatic.FIXTURES.items():
 				with open(os.path.join(root, name), 'x') as file:
 					file.write(source)
-			for action in FIXTURE_MODES:
-				try:
-					print(automatic.run_child(action), end='', flush=True)
-				except AssertionError as error:
-					print('GENERIC_CASE_FAILURE', action, error, flush=True)
+			if args:
+				generic = import_module('consistency_generic_restoration')
+				print(generic.run_child(args[0]), end='', flush=True)
+			else:
+				for action in FIXTURE_MODES:
+					try:
+						print(automatic.run_child(action), end='', flush=True)
+					except AssertionError as error:
+						print('GENERIC_CASE_FAILURE', action, error, flush=True)
 		finally:
 			for name in automatic.FIXTURES:
 				path = os.path.join(root, name)
