@@ -15,7 +15,7 @@ import tempfile
 import time
 
 from functools import partial
-from threading import Barrier, Thread
+from threading import Barrier, Event, Thread
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -104,6 +104,14 @@ def collect_at_boundary():
 def verify_boundary():
 	memory = o.services.Memory
 	Node   = o.T.extend('P9Node', value=int)
+
+	other = Node(value=93)
+	other_id = other.id
+	del other
+	assert other_id in collect_at_boundary()
+	assert not o.services.Id.has(other_id)
+	print('P9: closed outermost checkpoint reclaimed independent record with existing MemoryBatch state; no mutation instrumentation', flush=True)
+
 	node   = Node(value=91)
 	identifier, proto, address = node.id, node.__proto__, id(node)
 	del node
@@ -134,11 +142,23 @@ def verify_boundary():
 	assert id(o.services.Cache.entities[identifier]) == address
 	assert o.services.Cache.entities[proto] is o.services.Cache.entities[identifier]
 
+	# Retain the field's atom independently. The first P9 fixture reclaimed
+	# both the target and its atom, so the old wrapper could not resolve
+	# the atom's now-absent Id mapping. Isolate target identity from that
+	# additional loss without relaxing the expected value.
+	# --------------------------------------------------------------
+	value_id = memory.get(f'{proto}.value')
+	atom = o.services.Entity.get(value_id)
+	assert o.services.Entity.value(value_id) == 91
+
 	with memory.read() as snapshot:
 		assert collect_at_boundary() is None
 		assert snapshot.has(proto)
-		assert identifier in sweep()
+		removed = sweep()
+		assert identifier in removed
+		assert value_id not in removed
 		assert snapshot.has(proto)
+		assert snapshot.get(f'{proto}.value') == value_id
 		assert identifier not in o.services.Cache.entities
 
 		# A still-open historical reader can rematerialize an identity
@@ -152,17 +172,66 @@ def verify_boundary():
 	assert not memory.has(proto)
 	assert not o.services.Id.has(identifier)
 	assert o.services.Cache.entities[identifier] is ghost
+	assert o.services.Entity.get(value_id) is atom
+	assert ghost.value == 91
 	print('P9 NEGATIVE: nested write returned before commit; historical read rematerialized a deleted record; both guarded calls deferred', flush=True)
 
-	# Isolate the positive control from the intentionally corrupted cache.
-	# Do not repair this witness by adding a GC-owned identity registry.
-	# --------------------------------------------------------------
-	other = Node(value=93)
-	other_id = other.id
-	del other
-	assert other_id in collect_at_boundary()
-	assert not o.services.Id.has(other_id)
-	print('P9: closed outermost checkpoint reclaimed independent record with existing MemoryBatch state; no mutation instrumentation', flush=True)
+
+
+# Observe existing native reader slots without adding transaction bookkeeping.
+# ----------------------------------------------------------------------
+def get_active_readers():
+	rows = (line.split() for line in o.services.Memory.env.readers().splitlines())
+	return {(int(row[0]), int(row[-1])) for row in rows if len(row) == 3 and row[0].isdigit() and row[-1].isdigit()}
+
+
+# Admit a genuine read after a writer has already taken its census.
+# ----------------------------------------------------------------------
+def hold_reader(entered, release, observed, errors):
+	try:
+		with o.services.Memory.read() as snapshot:
+			assert snapshot.has(ROOT)
+			observed.append(snapshot.tx.id())
+			entered.set()
+			assert release.wait(TIMEOUT)
+			assert snapshot.has(ROOT)
+	except BaseException as error:
+		errors.append(error)
+		entered.set()
+
+
+# Distinguish a global reader observation from an admission guarantee.
+# ----------------------------------------------------------------------
+def verify_reader_boundary():
+	memory   = o.services.Memory
+	entered  = Event()
+	release  = Event()
+	observed = []
+	errors   = []
+	worker   = Thread(target=hold_reader, args=(entered, release, observed, errors))
+	o.services.ObjectChangeQueue.__flush__()
+
+	with memory.write():
+		before = get_active_readers()
+		assert not memory.read().depth
+		assert not before
+		worker.start()
+
+		try:
+			assert entered.wait(TIMEOUT)
+			assert not errors, errors
+			assert len(observed) == 1
+			assert not memory.read().depth
+			assert (os.getpid(), observed[0]) in get_active_readers()
+		finally:
+			release.set()
+			worker.join(timeout=TIMEOUT)
+
+		assert not worker.is_alive()
+		assert not errors, errors
+		assert not get_active_readers()
+
+	print('P10: native LMDB reader table observes another thread without O hot-path instrumentation; exclusive writer and empty initial census do not exclude a later native reader', flush=True)
 
 
 # Read actual committed storage rather than trusting a cached entity lookup.
@@ -593,6 +662,7 @@ def run(directory, mode, arguments):
 
 			try:
 				if mode == 'candidate-boundary':
+					verify_reader_boundary()
 					verify_boundary()
 				elif mode == 'candidate-legacy':
 					verify_migration(json.loads(arguments[0]))
