@@ -76,6 +76,7 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 		if method is not None:
 			operation = method.__wrapped__
 			signature = self.__get_method_signature__(method_name)
+			arguments = {name: value for name, value in arguments.items() if name in signature['inputs']}
 			bound     = self._cast_arguments(inspect_signature(operation).bind, signature, (self,), arguments)
 
 			argument_ids = {

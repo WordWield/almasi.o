@@ -63,6 +63,9 @@ class TestController(o.Tester):
 		assert not changes.observed_ids
 		assert asyncio.run(probe.__invoke__('identify', person={'name': 'Ada'}, age='42')).to_data() == {'name': 'Ada'}
 		assert asyncio.run(probe.__invoke__('number')).to_data() == 42
+		assert asyncio.run(probe.__invoke__('number', utm_source='chatgpt.com')).to_data() == 42
+		assert asyncio.run(probe.__invoke__('defaulted', value='8', extra=object())).to_data() == 8
+		assert asyncio.run(probe.__invoke__('defaulted', extra=1)).to_data() == 7
 		assert asyncio.run(probe.__invoke__('command')) is None
 		assert asyncio.run(probe.__invoke__('defaulted')).to_data() == 7
 		assert asyncio.run(probe.__invoke__('defaulted', other=None)).to_data() == 7
@@ -98,7 +101,7 @@ class TestController(o.Tester):
 			assert resource.callback is None
 
 			previous = resource.observed_ids.copy()
-			result   = asyncio.run(probe.__invoke__('observed', resource, value='23'))
+			result   = asyncio.run(probe.__invoke__('observed', resource, value='23', extra=o.Int(99)))
 
 			assert result.to_data() == 42
 			assert resource.observed_ids == previous
@@ -111,9 +114,17 @@ class TestController(o.Tester):
 	def test_invocation_errors(cls):
 		probe = o.tests.ControllerProbe
 
-		for arguments in ({}, {'value': 'invalid'}, {'value': None}, {'extra': 1}):
+		for arguments in ({'value': 'invalid'}, {'value': None}):
 			try:
-				asyncio.run(probe.__invoke__('identify' if not arguments else 'defaulted', **arguments))
+				asyncio.run(probe.__invoke__('defaulted', extra=1, **arguments))
+			except a.exceptions.StrictInputError:
+				assert True
+			else:
+				assert False, arguments
+
+		for arguments in ({}, {'extra': 1}, {'person': {'name': 'Ada'}, 'extra': 1}):
+			try:
+				asyncio.run(probe.__invoke__('identify', **arguments))
 			except a.exceptions.StrictInputError:
 				assert True
 			else:
