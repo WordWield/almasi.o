@@ -331,9 +331,12 @@ Its source-backed instances preserve singleton identity and native reload.
   excluded. No additional operation catalog is maintained.
 - `__get_api__()` describes every exposed operation by name.
 - `await __invoke__(method_name, resource=None, /, **arguments)` is the only supported operation
-  invocation. The method name and optional Resource are positional-only; named inputs are passed
-  directly to Strict. The result is an O value or None. Unknown names raise
-  AttributeError. Ordinary direct calls to exposed methods fail with RuntimeError.
+  invocation. The method name and optional Resource are positional-only. Only declared named
+  inputs are passed to Strict; undeclared argument names are ignored without casting or tracking.
+  Missing required inputs and invalid declared inputs still raise StrictInputError. Ordinary
+  Strict calls retain their original binding contract. Method schemas describe the declared
+  input fields, not incidental caller metadata. The result is an O value or None. Unknown
+  operation names raise AttributeError. Ordinary direct calls to exposed methods fail with RuntimeError.
   Supply an existing or new `a.Resource()` to collect reads during the operation
   body; bound O argument IDs are excluded before tracking ends. Argument and
   result conversion are outside that scope. The caller owns subscription lifetime.
