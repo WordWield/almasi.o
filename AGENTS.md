@@ -27,3 +27,7 @@ O performance benchmark against the final candidate runtime and dependencies.
   incorporate its results into the PR before merging. Documentation-only
   recording of that run does not require another benchmark.
 - If a fresh run cannot be obtained, report the blocker and do not merge.
+
+## Codex review
+
+Codex reviews, including automatic reviews, must assess adherence to the current applicable [Almasi Culture](https://github.com/WordWield/almasi.culture/blob/master/AGENTS.md) rules in addition to technical correctness. Read and follow the canonical [review requirements](https://github.com/WordWield/almasi.culture/blob/master/style.git.md#codex-review-of-culture-adherence).
