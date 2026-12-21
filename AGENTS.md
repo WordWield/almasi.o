@@ -2,9 +2,9 @@
 
 ## Canonical code style
 
-Before writing, reviewing, or modifying code, read the current `code_style.md` directly from the `master` branch of `apodgorny/Knowledge`:
+Before writing, reviewing, or modifying code, read the current `style.code.md` directly from the `master` branch of `WordWield/almasi.culture`:
 
-https://github.com/apodgorny/Knowledge/blob/master/code_style.md
+https://github.com/WordWield/almasi.culture/blob/master/style.code.md
 
 This file is the sole authority for code style. Do not rely on copies in chats, project attachments, memory, or local directories: they may be outdated.
 
