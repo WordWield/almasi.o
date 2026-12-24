@@ -178,7 +178,7 @@ async def reopened():
 asyncio.run(reopened() if os.environ.get('EXTRA') else first())
 '''
 			environment = dict(os.environ)
-			environment['PYTHONPATH'] = os.pathsep.join((path, os.path.dirname(o.__lib_file__), os.path.join(os.path.dirname(os.path.dirname(o.__lib_file__)), 'almasi')))
+			environment['PYTHONPATH'] = os.pathsep.join((path, environment.get('PYTHONPATH', '')))
 			for extra in ('', '1'):
 				environment['EXTRA'] = extra
 				result = subprocess.run([sys.executable, '-c', source, path], env=environment, capture_output=True, text=True, timeout=30)

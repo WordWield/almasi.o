@@ -1,5 +1,37 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
+Common main.py library entry (PR #50).
+Measured candidate O: 4465dfd267cab44cbb301042f48319229f9205b0
+Baseline O: 7ac67ec03013a205c76aaf8715222359799193de
+Core (both): 123c9f2f0ce3dd80c3f9b51969bd2b521e22e757
+Loader (both): 0a0c537310a541899a0fb17a18bffb849b746c9f
+Measured: 2026-12-24 UTC
+Run: https://github.com/WordWield/almasi.o/actions/runs/51527330871
+Python 3.11.14; self-hosted macOS; expanded graph workload,
+five alternating rounds of 1000 iterations per revision.
+
+| Operation | Before (us/op) | After (us/op) | Delta |
+|---|---:|---:|---:|
+| list_getitem | 0.507 | 0.517 | +2.0% |
+| list_setitem | 57.520 | 59.589 | +3.6% |
+| dict_getitem | 0.924 | 0.948 | +2.6% |
+| dict_setitem | 64.428 | 67.257 | +4.4% |
+| object_attr_get | 0.040 | 0.040 | -0.2% |
+| object_attr_set | 142.111 | 139.893 | -1.6% |
+| object_create | 162.941 | 165.256 | +1.4% |
+| define | 144.687 | 150.454 | +4.0% |
+
+The first successful comparison showed up to +6.6% (object_attr_set);
+that difference did not reproduce in this comparison. Maximum positive
+difference here is +4.4%. Runtime entry contents are unchanged.
+Native Python 3.13 passed; 3.11 failed in a subprocess fixture selecting
+the historical Loader via PYTHONPATH. Corrected the fixture; no rerun
+requested, per owner instruction to stop additional CI. No claim of
+fully green final native tests. Documentation and fixture-only edits
+do not change the measured runtime.
+
+PREVIOUS PERFORMANCE RESULTS
+----------------------------------------------------------------------
 Memory rollback coherence and shared entity invalidation (PR #45).
 Measured candidate O: 5170b354af02227f4b7227259def3f704178fbd5
 Baseline O: e26e7aa897c67f721eb802549e5cda0b58312465
