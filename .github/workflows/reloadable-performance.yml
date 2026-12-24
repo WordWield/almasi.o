@@ -33,21 +33,21 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi
-          ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
+          ref: 0a0c537310a541899a0fb17a18bffb849b746c9f
           path: loader
 
       - name: Checkout candidate Core
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: c63ae9f13dc2c9bc0cad34d919168384673c57e2
+          ref: 123c9f2f0ce3dd80c3f9b51969bd2b521e22e757
           path: core
 
       - name: Checkout baseline Core
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: c63ae9f13dc2c9bc0cad34d919168384673c57e2
+          ref: 123c9f2f0ce3dd80c3f9b51969bd2b521e22e757
           path: baseline_core
 
       - name: Prepare isolated local Python
@@ -67,8 +67,8 @@ jobs:
           ln -s "$GITHUB_WORKSPACE/before" "$CI_ROOT/before/almasi.o"
           ln -s "$GITHUB_WORKSPACE/after" "$CI_ROOT/after/almasi.o"
           mkdir -p "$CI_ROOT/before/almasi.a" "$CI_ROOT/after/almasi.a"
-          cp -a baseline_core/a.py baseline_core/lib baseline_core/root baseline_core/plugins baseline_core/requirements.txt "$CI_ROOT/before/almasi.a/"
-          cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/after/almasi.a/"
+          cp -a baseline_core/main.py baseline_core/lib baseline_core/root baseline_core/plugins baseline_core/requirements.txt "$CI_ROOT/before/almasi.a/"
+          cp -a core/main.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/after/almasi.a/"
 
       - name: Benchmark the actual baseline and candidate
         run: |
