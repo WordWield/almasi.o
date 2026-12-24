@@ -38,14 +38,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi
-          ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
+          ref: 0a0c537310a541899a0fb17a18bffb849b746c9f
           path: loader
 
       - name: Checkout Core
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: 5879d93e974c521d67424b2347a623b3afac0045
+          ref: 123c9f2f0ce3dd80c3f9b51969bd2b521e22e757
           path: core
 
       - name: Prepare isolated local Python
@@ -66,7 +66,7 @@ jobs:
         run: |
           ln -s "$GITHUB_WORKSPACE/o" "$CI_ROOT/almasi.o"
           mkdir -p "$CI_ROOT/almasi.a"
-          cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/almasi.a/"
+          cp -a core/main.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/almasi.a/"
 
       - name: Run isolated O tests
         env:
