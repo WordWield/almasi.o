@@ -150,16 +150,9 @@ else:
 
 world.services.Memory.env.close()
 '''
-			environment = dict(os.environ)
-			environment['PYTHONPATH'] = os.pathsep.join((
-				os.path.dirname(o.__lib_file__),
-				os.path.join(os.path.dirname(os.path.dirname(o.__lib_file__)), 'almasi'),
-			))
-
 			for mode in ('write', 'read'):
 				result = subprocess.run(
 					[sys.executable, '-c', source, directory, mode],
-					env            = environment,
 					capture_output = True,
 					text           = True,
 					timeout        = 30,
