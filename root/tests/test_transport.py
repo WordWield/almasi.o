@@ -7,6 +7,7 @@
 import json
 import os
 import queue
+import runpy
 import select
 import socket
 import subprocess
@@ -351,4 +352,5 @@ if __name__ == '__main__':
 	with tempfile.TemporaryDirectory(prefix='o_transport_') as directory:
 		type(o).__app__ = SimpleNamespace(__lib_path__=directory)
 		o.start(multiprocess=True)
+		runpy.run_path(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'tester.py'))
 		TestTransport.run()
