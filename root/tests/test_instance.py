@@ -507,7 +507,7 @@ class TestInstance(o.Tester):
 			with a.services.Tracker.track_reads(resource):
 				assert x.foo == 'a'
 
-			resource.subscribe(received.put)
+			cls._observe(resource, received.put)
 
 			x.foo = 'b'
 			assert received.get(timeout=2) == {x.id: a.DataManager.CHANGED}
@@ -515,7 +515,7 @@ class TestInstance(o.Tester):
 			del x.foo
 			assert received.get(timeout=2) == {x.id: a.DataManager.CHANGED}
 		finally:
-			resource.unsubscribe()
+			cls._release(resource)
 			queue.flush()
 			cls._restore_runtime(state)
 

@@ -135,7 +135,7 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 		cache    = o.services.Cache.entities
 		original = cache.get(owner_id)
 		resource = a.Resource({owner_id})
-		resource.subscribe(received.put)
+		cls._observe(resource, received.put)
 
 		try:
 			cache[owner_id] = entity
@@ -155,7 +155,7 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 
 			assert echo is None
 		finally:
-			resource.unsubscribe()
+			cls._release(resource)
 
 			if original is None:
 				cache.pop(owner_id, None)
@@ -177,14 +177,14 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 		original = cache.get(owner_id)
 		cache[owner_id] = SimpleNamespace(__invalidate__=Mock(side_effect=partial(changed.append, owner_id)))
 		resource = a.Resource({owner_id})
-		resource.subscribe(received.put)
+		cls._observe(resource, received.put)
 
 		try:
 			peer.sendall(b'null\n')
 			assert received.get(timeout=2) == {owner_id: a.DataManager.CHANGED}
 			assert changed == [owner_id]
 		finally:
-			resource.unsubscribe()
+			cls._release(resource)
 
 			if original is None:
 				cache.pop(owner_id, None)
@@ -202,7 +202,7 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 		peer     = cls._peer(other)
 		received = queue.Queue()
 		resource = a.Resource({780004})
-		resource.subscribe(received.put)
+		cls._observe(resource, received.put)
 
 		try:
 			peer.sendall(json.dumps([780004]).encode('utf-8') + b'\n')
@@ -214,7 +214,7 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 
 			assert notification is None
 		finally:
-			resource.unsubscribe()
+			cls._release(resource)
 			peer.close()
 
 
@@ -228,7 +228,7 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 		peer     = cls._peer(transport.path)
 		resource = a.Resource({780007})
 		received = queue.Queue()
-		resource.subscribe(received.put)
+		cls._observe(resource, received.put)
 
 		try:
 			transport._connection.shutdown(socket.SHUT_RDWR)
@@ -240,7 +240,7 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 			transport.send([780007])
 			assert cls._frame(peer) == [780007]
 		finally:
-			resource.unsubscribe()
+			cls._release(resource)
 			peer.close()
 
 	# A second O process re-reads committed LMDB state after an IPC update.
@@ -251,28 +251,29 @@ with tempfile.TemporaryDirectory(prefix='o_test_') as directory:
 		owner_id = 780005
 		key      = f'transport/integration/{os.getpid()}'
 		script   = '''
-import json
-import queue
+import asyncio
 import sys
 
+from contextlib import aclosing
 from types import SimpleNamespace
 
 from almasi import a, o
 type(o).__app__ = SimpleNamespace(__lib_path__=sys.argv[3])
 o.start(multiprocess=True)
 
-key      = sys.argv[1]
-owner_id = int(sys.argv[2])
-received = queue.Queue()
+async def observe():
+	key      = sys.argv[1]
+	owner_id = int(sys.argv[2])
 
-assert o.services.Memory.get(key) == 1
-resource = a.Resource({owner_id})
-resource.subscribe(received.put)
+	assert o.services.Memory.get(key) == 1
+	stream = a.stream(a.Resource({owner_id}), values=False)
+	async with aclosing(aiter(stream)) as iterator:
+		print('READY', flush=True)
+		assert await asyncio.wait_for(anext(iterator), 12) == {owner_id: a.DataManager.CHANGED}
+		assert o.services.Memory.get(key) == 2
+		print('UPDATED', flush=True)
 
-print('READY', flush=True)
-assert received.get(timeout=12) == {owner_id: a.DataManager.CHANGED}
-assert o.services.Memory.get(key) == 2
-print('UPDATED', flush=True)
+asyncio.run(observe())
 '''
 		directory = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 		memory.set(key, 1, owner_id)
@@ -312,7 +313,7 @@ print('UPDATED', flush=True)
 		resource = a.Resource({branch.id})
 		o.services.ObjectChangeQueue._queue.flush()
 		assert branch['participant'] == 'active'
-		resource.subscribe(partial(cls._publish_exit, received))
+		cls._observe(resource, partial(cls._publish_exit, received))
 
 		script = '''
 import sys
@@ -334,7 +335,7 @@ del o.V.transport_exit_probe['participant']
 			received.get_result(timeout=5)
 			assert 'participant' not in branch
 		finally:
-			resource.unsubscribe()
+			cls._release(resource)
 			del o.V.transport_exit_probe
 
 	# Deliver a single observation without claiming ownership of the producer.

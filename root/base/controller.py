@@ -85,11 +85,11 @@ class Controller(a.ReloadableSingleton, o.base.Strict):
 			} if resource is not None else None
 
 			try:
-				with a.services.Tracker.track_reads(resource) if resource is not None else nullcontext():
+				with a.services.Tracker.track_reads() if resource is not None else nullcontext() as dependencies:
 					output = await operation(*bound.args, **bound.kwargs)
 
-					if resource is not None:
-						resource.observed_ids.difference_update(argument_ids)
+				if resource is not None:
+					resource.update_ids(dependencies.observed_ids - argument_ids)
 			except a.exceptions.StrictInputError as error:
 				raise RuntimeError(str(error)) from error
 

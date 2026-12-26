@@ -97,7 +97,6 @@ class TestController(o.Tester):
 			assert value.id not in resource.observed_ids
 			assert result.id not in resource.observed_ids
 			assert o.V.id in resource.observed_ids
-			assert not resource.is_paused
 			assert resource.callback is None
 
 			previous = resource.observed_ids.copy()

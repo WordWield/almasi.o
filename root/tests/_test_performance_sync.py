@@ -6,6 +6,7 @@
 # ==============================================================================
 
 import argparse
+import asyncio
 import json
 import os
 import socket
@@ -15,7 +16,7 @@ import sys
 import tempfile
 import time
 
-from queue import Queue
+from contextlib import aclosing
 from types import SimpleNamespace
 
 from almasi import a, o
@@ -51,7 +52,7 @@ class TestPerformanceDelivery(o.Tester):
 	# Measure each mode in an independent process and LMDB environment.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def _measure(cls, mode, size, latency_samples):
+	async def _measure(cls, mode, size, latency_samples):
 		with tempfile.TemporaryDirectory(prefix='o_perf_delivery_') as directory:
 			type(o).__app__ = SimpleNamespace(__lib_path__=directory)
 			o.start(multiprocess=mode == 'ipc')
@@ -70,10 +71,10 @@ class TestPerformanceDelivery(o.Tester):
 				if mode == 'ipc':
 					peer, reader = cls._peer(o.services.Transport, memory.path)
 				else:
-					arrivals = Queue()
 					watched = set(range(1 << 60, (1 << 60) + latency_samples))
 					resource = a.Resource(watched)
-					resource.subscribe(arrivals.put)
+					stream = a.stream(resource, values=False)
+					iterator = aiter(stream)
 
 				try:
 					for index in range(latency_samples):
@@ -88,7 +89,7 @@ class TestPerformanceDelivery(o.Tester):
 								if json.loads(frame) == [owner_id]:
 									break
 						else:
-							assert arrivals.get(timeout=5) == {owner_id: a.DataManager.CHANGED}
+							assert await asyncio.wait_for(anext(iterator), 5) == {owner_id: a.DataManager.CHANGED}
 
 						latencies.append((time.perf_counter_ns() - started) / 1000)
 				finally:
@@ -96,7 +97,8 @@ class TestPerformanceDelivery(o.Tester):
 						reader.close()
 						peer.close()
 					else:
-						resource.unsubscribe()
+						await iterator.aclose()
+						del stream
 
 				result['delivery_latency'] = statistics.median(latencies)
 			else:
@@ -107,7 +109,7 @@ class TestPerformanceDelivery(o.Tester):
 			observer = a.Resource({12345}) if mode == 'resource' else None
 
 			if observer is not None:
-				observer.subscribe(cls._ignore)
+				stream = a.stream(observer, values=False)
 
 			# A separate LMDB commit and owner notification per mutation.
 			# --------------------------------------------------------------
@@ -130,7 +132,8 @@ class TestPerformanceDelivery(o.Tester):
 
 			if observer is not None:
 				queue._queue.flush()
-				observer.unsubscribe()
+				await asyncio.sleep(0)
+				del stream
 
 			memory.env.close()
 
@@ -144,7 +147,7 @@ class TestPerformanceDelivery(o.Tester):
 	# ----------------------------------------------------------------------
 	@classmethod
 	def measure(cls, mode, size, latency_samples):
-		return cls._measure(mode, size, latency_samples)
+		return asyncio.run(cls._measure(mode, size, latency_samples))
 
 
 # Run paired modes in separate processes, alternating their order by round.
@@ -214,4 +217,4 @@ if __name__ == '__main__':
 		print()
 		print('stub = LMDB + owner tracking, no queue submission')
 		print('sync = in-process Changes with observer; ipc = Changes plus relay and a second socket peer')
-		print('Delivery latency: local callback (resource) or peer frame receipt (ipc).')
+		print('Delivery latency: Stream receipt (resource) or peer frame receipt (ipc).')
