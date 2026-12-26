@@ -335,7 +335,6 @@ class TestObjectChangeQueue(o.Tester):
 		service._queue.flush()
 		cls._flush_observations()
 
-
 	# Hand off the native batch unchanged and preserve its source flag.
 	# ----------------------------------------------------------------------
 	@classmethod
@@ -373,12 +372,10 @@ with tempfile.TemporaryDirectory() as directory:
 	o.start()
 	service = o.services.ObjectChangeQueue
 	service._queue.flush()
-	cls._flush_observations()
 
 	with patch.object(o.services.Cache, 'invalidate', side_effect=RuntimeError('cache failure probe')):
 		service.submit([11], is_local=False)
 		service._queue.flush()
-		cls._flush_observations()
 
 	print('continued')
 '''
