@@ -119,6 +119,7 @@ class TestSelection(o.Tester):
 	def test_to_resource(cls):
 		service = o.services.ObjectChangeQueue
 		service._queue.flush()
+		cls._flush_observations()
 		state    = cls._patch_runtime()
 		resource = a.Resource()
 		received = Mock()
@@ -132,6 +133,7 @@ class TestSelection(o.Tester):
 			other     = selection.to_resource()
 			second    = Model(value=2)
 			service._queue.flush()
+			cls._flush_observations()
 
 			assert isinstance(resource, a.Resource)
 			assert resource is not other
@@ -140,24 +142,28 @@ class TestSelection(o.Tester):
 			assert other.callback is None
 			assert o.Selection().to_resource().observed_ids == set()
 
-			resource.subscribe(received)
+			cls._observe(resource, received)
 			second.value = 3
 			service._queue.flush()
+			cls._flush_observations()
 			received.assert_not_called()
 
 			first.value = 4
 			service._queue.flush()
+			cls._flush_observations()
 			received.assert_called_once_with({first.id: a.DataManager.CHANGED})
 			assert set(selection.ids) == {first.id}
 			assert other.callback is None
 
-			resource.unsubscribe()
+			cls._release(resource)
 			first.value = 5
 			service._queue.flush()
+			cls._flush_observations()
 			received.assert_called_once_with({first.id: a.DataManager.CHANGED})
 		finally:
-			resource.unsubscribe()
+			cls._release(resource)
 			service._queue.flush()
+			cls._flush_observations()
 			cls._restore_runtime(state)
 
 	# Keep captured membership fixed and reject identities that no longer exist.
