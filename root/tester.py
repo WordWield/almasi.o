@@ -1,10 +1,13 @@
+import asyncio
+import gc
 import os
 import shutil
 import tempfile
-from threading import local
+from contextlib import aclosing
+from threading import Event, local
 
 import lmdb
-from almasi import o
+from almasi import a, o
 UNDEFINED = o.Undefined
 Tester    = o.Tester
 
@@ -178,3 +181,69 @@ Tester._patch_store      = _patch_store
 Tester._restore_store    = _restore_store
 Tester._patch_runtime    = _patch_runtime
 Tester._restore_runtime  = _restore_runtime
+
+
+# Consume observation events in a test-owned execution.
+# ----------------------------------------------------------------------
+@staticmethod
+async def _consume_observation(resource, callback, ready):
+	stream = a.stream(resource, values=False)
+	try:
+		async with aclosing(aiter(stream)) as iterator:
+			if any(isinstance(identifier, str) for identifier in resource.observed_ids):
+				callback(await anext(iterator))
+			ready.set()
+			async for changes in iterator:
+				callback(changes)
+	finally:
+		stream = None
+		ready.set()
+
+
+# Start a test consumer without blocking source delivery.
+# ----------------------------------------------------------------------
+@classmethod
+def _observe(cls, resource, callback):
+	ready = Event()
+	consumer_thread = a.Thread()
+	consumer_thread.start()
+	consumer_future = consumer_thread.run(cls._consume_observation, resource, callback, ready)
+	cls._observations[resource] = consumer_thread, consumer_future
+	assert ready.wait(5)
+
+
+# Release the consumer and its cancellation outcome.
+# ----------------------------------------------------------------------
+@classmethod
+def _release(cls, resource):
+	entry = cls._observations.pop(resource, None)
+	if entry is not None:
+		consumer_thread, consumer_future = entry
+		consumer_future.cancel(asyncio.CancelledError())
+		consumer_thread.stop()
+		del entry, consumer_future
+		gc.collect()
+
+
+# Allow queued stream events to reach their test consumers.
+# ----------------------------------------------------------------------
+@staticmethod
+async def _settle_observations():
+	await asyncio.sleep(0)
+	await asyncio.sleep(0)
+
+
+# Drain delivery after the native producer queue has completed.
+# ----------------------------------------------------------------------
+@classmethod
+def _flush_observations(cls):
+	for consumer_thread, _ in tuple(cls._observations.values()):
+		consumer_thread.run(cls._settle_observations).get_result(timeout=5)
+
+
+Tester._observations = {}
+Tester._consume_observation = _consume_observation
+Tester._observe = _observe
+Tester._release = _release
+Tester._settle_observations = _settle_observations
+Tester._flush_observations = _flush_observations

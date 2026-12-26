@@ -49,6 +49,7 @@ class TestResource(o.Tester):
 	def test_dependency_replacement(cls):
 		service = o.services.ObjectChangeQueue
 		service._queue.flush()
+		cls._flush_observations()
 		state    = cls._patch_runtime()
 		resource = a.Resource()
 		received = Mock()
@@ -58,42 +59,46 @@ class TestResource(o.Tester):
 			first  = Model(value=1)
 			second = Model(value=2)
 			service._queue.flush()
+			cls._flush_observations()
 
 			with a.services.Tracker.track_reads(resource) as same:
 				assert same is resource
 				assert first.value == 1
 
-			resource.subscribe(received)
+			cls._observe(resource, received)
 			received.assert_not_called()
 
 			with a.services.Tracker.track_reads(resource):
 				assert first.value == 1
 
-			assert resource.callback is received
+			assert resource.callback is not None
 			assert resource.observed_ids == {first.id}
 
 			with a.services.Tracker.track_reads(resource):
 				assert second.value == 2
 
-			assert resource.callback is received
+			assert resource.callback is not None
 			assert resource.observed_ids == {second.id}
 
 			first.value = 3
 			service._queue.flush()
+			cls._flush_observations()
 			received.assert_not_called()
 
 			second.value = 4
 			service._queue.flush()
+			cls._flush_observations()
 			received.assert_called_once_with({second.id: a.DataManager.CHANGED})
 
 			with a.services.Tracker.track_reads(resource):
 				assert True
 
 			assert resource.observed_ids == set()
-			assert resource.callback is None
+			assert resource.callback is not None
 		finally:
-			resource.unsubscribe()
+			cls._release(resource)
 			service._queue.flush()
+			cls._flush_observations()
 			cls._restore_runtime(state)
 
 	# A failed refresh preserves the previous observation and callback.
@@ -102,6 +107,7 @@ class TestResource(o.Tester):
 	def test_failed_refresh(cls):
 		service = o.services.ObjectChangeQueue
 		service._queue.flush()
+		cls._flush_observations()
 		state    = cls._patch_runtime()
 		resource = a.Resource()
 		received = Mock()
@@ -111,11 +117,12 @@ class TestResource(o.Tester):
 			first  = Model(value=1)
 			second = Model(value=2)
 			service._queue.flush()
+			cls._flush_observations()
 
 			with a.services.Tracker.track_reads(resource):
 				assert first.value == 1
 
-			resource.subscribe(received)
+			cls._observe(resource, received)
 
 			try:
 				with a.services.Tracker.track_reads(resource):
@@ -124,13 +131,15 @@ class TestResource(o.Tester):
 			except ValueError:
 				assert resource.observed_ids == {first.id}
 
-			assert resource.callback is received
+			assert resource.callback is not None
 			first.value = 3
 			service._queue.flush()
+			cls._flush_observations()
 			received.assert_called_once_with({first.id: a.DataManager.CHANGED})
 		finally:
-			resource.unsubscribe()
+			cls._release(resource)
 			service._queue.flush()
+			cls._flush_observations()
 			cls._restore_runtime(state)
 
 	# The same Resource receives native file events and committed O changes.
@@ -140,6 +149,7 @@ class TestResource(o.Tester):
 	def test_mixed_source_delivery(cls):
 		service = o.services.ObjectChangeQueue
 		service._queue.flush()
+		cls._flush_observations()
 		state    = cls._patch_runtime()
 		resource = a.Resource()
 		received = Queue()
@@ -152,12 +162,13 @@ class TestResource(o.Tester):
 				item  = Model(value=7)
 				path  = directory.join('settings.json')
 				service._queue.flush()
+				cls._flush_observations()
 
 				with a.services.Tracker.track_reads(resource):
 					assert directory.load('settings.json') == 1
 					assert item.value == 7
 
-				resource.subscribe(received.put)
+				cls._observe(resource, received.put)
 
 				try:
 					assert received.get(timeout=2) == {path: a.DataManager.ADDED}
@@ -175,7 +186,8 @@ class TestResource(o.Tester):
 					assert received.get(timeout=5) == {path: a.DataManager.CHANGED}
 					assert directory.load('settings.json') == 2
 				finally:
-					resource.unsubscribe()
+					cls._release(resource)
 		finally:
 			service._queue.flush()
+			cls._flush_observations()
 			cls._restore_runtime(state)

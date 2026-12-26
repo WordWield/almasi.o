@@ -27,16 +27,6 @@ class ObjectManager(o.DataManager):
 	# PRIVATE METHODS
 	# ======================================================================
 
-	# O already receives changes independently of resource subscriptions.
-	# ----------------------------------------------------------------------
-	def _subscribe(self, ids):
-		return None
-
-	# O change reception does not depend on the remaining observed IDs.
-	# ----------------------------------------------------------------------
-	def _unsubscribe(self, ids):
-		return None
-
 	# Match native invalidation batches without acquiring new dependencies.
 	# ----------------------------------------------------------------------
 	def _match(self, ids, changes):
