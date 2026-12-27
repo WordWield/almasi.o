@@ -5,7 +5,7 @@ on:
 
 jobs:
   benchmark:
-    name: 'almasi.o: Change delivery and producer diagnostics'
+    name: 'almasi.o:${{ github.ref_name }}:Change delivery and producer diagnostics'
     runs-on: self-hosted
 
     steps:
@@ -18,14 +18,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi
-          ref: 42f45c8912ea48e07797378a94b159ad78a4bb11
+          ref: 0a0c537310a541899a0fb17a18bffb849b746c9f
           path: loader
 
       - name: Checkout candidate Core
         uses: actions/checkout@v4
         with:
           repository: WordWield/almasi.a
-          ref: 7f3723d5bc85daa6e46e0e3b0a2c4f10bb1a2ab2
+          ref: 45c7fe292db6d86bb40c13ae1a02853aaef46cdc
           path: core
 
       - name: Prepare isolated local Python
@@ -44,7 +44,7 @@ jobs:
           python -m pip install -r ./core/requirements.txt -r ./o/requirements.txt
           ln -s "$GITHUB_WORKSPACE/o" "$CI_ROOT/almasi.o"
           mkdir -p "$CI_ROOT/almasi.a"
-          cp -a core/a.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/almasi.a/"
+          cp -a core/main.py core/lib core/root core/plugins core/requirements.txt "$CI_ROOT/almasi.a/"
 
       - name: Measure notification latency, producer overhead and matching
         working-directory: o
@@ -58,4 +58,9 @@ jobs:
           python root/tests/_test_performance_write_tracking.py --size 1500 --rounds 5 --mode stub
           python root/tests/_test_performance_write_tracking.py --size 1500 --rounds 5 --mode tracked
 
-
+      - name: Clean isolated local environment
+        if: always()
+        run: |
+          if [ -n "$CI_ROOT" ]; then
+            rm -rf "$CI_ROOT"
+          fi

@@ -1,5 +1,35 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
+Stream observation migration (O PR #51, Core PR #101).
+Measured candidate O: 0805a535404f53210964a3334d6180b74a817f24
+Baseline O: e5c4222eb94a91ff37bf9412bbdf238059cab229
+Candidate Core: 0322b388ae6a45637b22bb6a305f15cc36a741a9
+Baseline Core: b6da9984b8d8933ec7e19b9a95c271b1e40f675f
+Loader (both): 0a0c537310a541899a0fb17a18bffb849b746c9f
+Measured: 2026-12-26 UTC
+Run: https://github.com/WordWield/almasi.o/actions/runs/52017090806
+Python 3.11.14; self-hosted macOS; expanded graph workload,
+five alternating rounds of 1000 iterations per revision.
+
+| Operation | Before (us/op) | After (us/op) | Delta |
+|---|---:|---:|---:|
+| list_getitem | 0.514 | 0.525 | +2.1% |
+| list_setitem | 55.711 | 57.787 | +3.7% |
+| dict_getitem | 0.903 | 0.923 | +2.3% |
+| dict_setitem | 60.474 | 63.657 | +5.3% |
+| object_attr_get | 0.039 | 0.039 | +0.8% |
+| object_attr_set | 128.881 | 132.720 | +3.0% |
+| object_create | 152.212 | 154.522 | +1.5% |
+| define | 135.010 | 138.495 | +2.6% |
+
+All eight measured operations were slower in this comparison; the largest
+difference was dict_setitem (+5.3%). Candidate includes Core and O changes;
+this result does not isolate the cause or establish live stream latency.
+Subsequent Core 45c7fe2 and O f2842e6 are test-only changes; native
+verification remains pending. The benchmark run's cleanup step passed.
+
+PREVIOUS PERFORMANCE RESULTS
+----------------------------------------------------------------------
 Common main.py library entry (PR #50).
 Measured candidate O: 4465dfd267cab44cbb301042f48319229f9205b0
 Baseline O: 7ac67ec03013a205c76aaf8715222359799193de

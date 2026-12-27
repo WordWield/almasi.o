@@ -10,7 +10,7 @@ The former Sync/Changes service, O Tracker and Computed resource are removed.
 | Transport | Forward local invalidations to peers sharing the same LMDB path |
 | Cache | Invalidate existing entities for remote changes before notification |
 | ObjectManager | Match integer IDs and emit CHANGED mappings using inherited DataManager |
-| Core Resource | Own observed IDs, one callback and subscription lifetime |
+| Core Resource | Own the authoritative observed IDs |
 | Core Tracker | Collect scoped identities, not cached computed values |
 
 Memory.submit_changes is bound to ObjectChangeQueue.submit outside write
@@ -50,25 +50,19 @@ from almasi import a, o
 with a.services.Tracker.track_reads() as resource:
 	value = o.V.some_field
 
-resource.subscribe(print)
-try:
-	o.V.some_field = 'new'
-finally:
-	resource.unsubscribe()
+stream = a.stream(resource, values=False)
+o.V.some_field = 'new'
+async for changes in stream:
+	print(changes)
 ```
 
-Use the Resource to observe identities rather than invoking O infrastructure
-directly. The callback receives a mapping of matching IDs to
-a.DataManager.CHANGED. O has no initial mapping; None matches all observed
-integer IDs, not file paths. Current native ID-only events do not distinguish
-ADDED or REMOVED. Callbacks execute on the delivery worker; reread the data
-source and keep callback work bounded. Resource logs and suppresses ordinary
-callback exceptions. Unsubscribe is idempotent, does not erase observed IDs
-and does not wait for a callback already in progress.
+Observe via a.stream(resource, values=False). The Stream carries matching
+IDs mapped to a.DataManager.CHANGED. O has no initial mapping; None
+matches all observed integer IDs, not file paths. Native ID-only events
+do not distinguish ADDED or REMOVED. Consumers reread the source in their
+own execution context. Drop Stream and iterator references to retire observation.
+Core owns registration across loaded data sources.
 
-There is no global subscription, local_only filter, returned cancellation
-function, shared multi-listener Computed cache or synchronous conflict
-detection. Core owns subscription registration across all loaded data sources.
 Numeric ID collisions between independent O forks remain an explicitly
 deferred correctness issue.
 
@@ -86,7 +80,9 @@ python root/tests/_test_performance_sync_overhead.py --size 300 --dispatch
 
 The historical filenames remain the benchmark entry points. Modes measure
 stubbed submission, real worker delivery, paused worker and active Resources;
-the delivery script measures callback and IPC peer receipt latency.
+the delivery script measures Stream and IPC peer receipt latency. Direct
+source-dispatch diagnostics time scheduling of admission into Streams, not
+execution of the consuming application.
 Sparse/dense dispatch uses real ObjectManager matching. Independent delivery
 to 32 Resources and unchanged dependency refresh are not the previous
 multi-listener Computed cache metrics and must not be reported as identical

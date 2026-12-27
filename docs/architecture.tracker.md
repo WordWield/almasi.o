@@ -1,6 +1,6 @@
 # Architecture: O read and write tracking
 
-**Status:** Resource migration, O PR #26. Shared public contracts belong to
+**Status:** Stream observation migration, O PR #51; verification pending. Shared public contracts belong to
 [Core Resources](https://github.com/WordWield/almasi.a/blob/master/docs/architecture.resources.md).
 
 Applications access persistent state through the [public O object API](architecture.public_api.md).
@@ -16,23 +16,23 @@ from almasi import a, o
 with a.services.Tracker.track_reads() as resource:
 	value = o.V.some_field
 
-resource.subscribe(print)
-try:
-	with a.services.Tracker.track_reads(resource):
-		value = o.V.some_field
-finally:
-	resource.unsubscribe()
+stream = a.stream(resource, values=False)
+with a.services.Tracker.track_reads(resource):
+	value = o.V.some_field
+
+async for changes in stream:
+	print(changes)
 
 with a.services.Tracker.track_writes() as writes:
 	o.V.some_field = 'updated'
 ```
 
 Both context managers accept an optional existing Resource and yield it or a
-new Resource. Inside the scope, observed_ids is the live collected set and
-can be edited in place. On successful exit it becomes the dependency set.
-Unchanged IDs preserve registration; changed IDs unsubscribe and resubscribe
-the same callback when nonempty. Incoming updates are discarded during tracking.
-Exceptions preserve previous dependencies; handling already committed writes
+new Resource. Tracker keeps candidate dependencies locally and publishes them
+on successful outermost exit for the same Resource. observed_ids always
+exposes the immutable observed membership. Existing Streams survive membership
+replacement and empty sets. Native changes continue to be delivered during
+tracking. Failed collection does not publish candidates; handling already committed writes
 inside a subsequently failed write scope is unresolved. Nested matching scopes
 collect independently; thread and asyncio task contexts are isolated.
 Read and write scopes are independent. The API does not accept a caller-owned

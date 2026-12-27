@@ -10,6 +10,7 @@
 # ==============================================================================
 
 import argparse
+import asyncio
 import json
 import os
 import statistics
@@ -21,6 +22,7 @@ import time
 
 from functools import partial
 from types     import SimpleNamespace
+from unittest.mock import patch
 
 from almasi import a, o
 
@@ -38,8 +40,9 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 	# ----------------------------------------------------------------------
 	@staticmethod
 	def _block(entered, release, changes):
-		entered.set()
-		assert release.wait(20), 'Paused worker timeout'
+		if changes == frozenset({BLOCK_ID}):
+			entered.set()
+			assert release.wait(20), 'Paused worker timeout'
 
 	# Bypass queue submission only in the stub measurement.
 	# ----------------------------------------------------------------------
@@ -50,7 +53,7 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 	# Each sample runs in a fresh process with an independent LMDB store.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def _measure(cls, mode, size):
+	async def _measure(cls, mode, size):
 		with tempfile.TemporaryDirectory(prefix='o_delivery_overhead_') as directory:
 			type(o).__app__ = SimpleNamespace(__lib_path__=directory)
 			o.start(multiprocess=False)
@@ -59,7 +62,7 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 			queue    = o.services.ObjectChangeQueue
 			release  = threading.Event()
 			entered  = threading.Event()
-			callback = None
+			stream   = None
 			result   = {}
 
 			try:
@@ -69,17 +72,15 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 					memory.submit_changes = cls._ignore_submission
 
 				elif mode == 'paused':
-					# Suspend the worker inside a test subscriber, leaving
-					# the real producer queue available for write operations.
+					# Suspend the source boundary, not the asynchronous consumer.
 					# ----------------------------------------------------------
-					callback = a.Resource({BLOCK_ID})
-					callback.subscribe(partial(cls._block, entered, release))
+					transport = patch.object(o.services.Transport, 'send', side_effect=partial(cls._block, entered, release))
+					transport.start()
 					queue.submit([BLOCK_ID], is_local=True)
 					assert entered.wait(5), 'Worker did not pause'
 
 				elif mode == 'subscriber':
-					callback = a.Resource({OWNER_ID})
-					callback.subscribe(cls._ignore)
+					stream = a.stream(a.Resource({OWNER_ID}), values=False)
 
 				# Separate LMDB commit for each mutation.
 				# --------------------------------------------------------------
@@ -108,11 +109,15 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 				if mode == 'paused':
 					release.set()
 
-				if callback is not None:
-					callback.unsubscribe()
-
 				if mode != 'stub':
 					queue._queue.flush()
+
+				if mode == 'paused':
+					transport.stop()
+
+				if stream is not None:
+					await asyncio.sleep(0)
+					del stream
 
 				memory.env.close()
 
@@ -127,7 +132,7 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 	# Time direct delivery without worker scheduling or storage operations.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def _measure_dispatch(
+	async def _measure_dispatch(
 		cls,
 		manager,
 		count,
@@ -136,8 +141,7 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 	):
 		resources = [a.Resource({OWNER_ID if dense else OWNER_ID + index}) for index in range(count)]
 
-		for resource in resources:
-			resource.subscribe(cls._ignore)
+		streams = [a.stream(resource, values=False) for resource in resources]
 		changed = frozenset({OWNER_ID})
 
 		try:
@@ -151,15 +155,15 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 
 			result = (time.perf_counter_ns() - started) / (1000 * iterations)
 		finally:
-			for resource in resources:
-				resource.unsubscribe()
+			await asyncio.sleep(0)
+			streams.clear()
 
 		return result
 
 	# Measure independent observers and unchanged dependency refresh.
 	# ----------------------------------------------------------------------
 	@classmethod
-	def _measure_resources(cls, manager, size):
+	async def _measure_resources(cls, manager, size):
 		item = o.List([1])
 
 		with a.services.Tracker.track_reads() as resource:
@@ -167,8 +171,7 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 
 		resources = [resource] + [a.Resource(resource.observed_ids) for _ in range(31)]
 
-		for observed in resources:
-			observed.subscribe(cls._ignore)
+		streams = [a.stream(observed, values=False) for observed in resources]
 
 		try:
 			o.services.ObjectChangeQueue._queue.flush()
@@ -187,8 +190,8 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 
 			refresh = (time.perf_counter_ns() - started) / (1000 * size)
 		finally:
-			for observed in resources:
-				observed.unsubscribe()
+			await asyncio.sleep(0)
+			streams.clear()
 
 		return delivery, refresh
 
@@ -208,11 +211,11 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 			result = {}
 
 			try:
-				result['small_sparse'] = cls._measure_dispatch(manager, 8, size)
-				result['large_sparse'] = cls._measure_dispatch(manager, 1000, size)
-				result['large_dense']  = cls._measure_dispatch(manager, 1000, min(size, 300), dense=True)
+				result['small_sparse'] = asyncio.run(cls._measure_dispatch(manager, 8, size))
+				result['large_sparse'] = cls._measure_dispatch(manager, 1000, size))
+				result['large_dense']  = cls._measure_dispatch(manager, 1000, min(size, 300), dense=True))
 
-				result['independent_delivery_32'], result['unchanged_resource_refresh'] = cls._measure_resources(manager, size)
+				result['independent_delivery_32'], result['unchanged_resource_refresh'] = asyncio.run(cls._measure_resources(manager, size))
 			finally:
 				o.services.Memory.env.close()
 
@@ -222,7 +225,7 @@ class TestPerformanceDeliveryOverhead(o.Tester):
 	# ----------------------------------------------------------------------
 	@classmethod
 	def measure(cls, mode, size):
-		return cls._measure(mode, size)
+		return asyncio.run(cls._measure(mode, size))
 
 
 # Alternate subprocess modes to limit thermal and ordering bias.
@@ -287,5 +290,5 @@ if __name__ == '__main__':
 		print('stub: no queue submission')
 		print('paused: real queue, worker blocked during timing')
 		print('worker: active queue, no observers')
-		print('subscriber: real queue, one no-op Resource')
+		print('subscriber: real queue, one change Stream (admission scheduling)')
 		print('Differences include thread scheduling/GIL, not just method execution.')

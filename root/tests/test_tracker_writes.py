@@ -71,7 +71,7 @@ class TestTrackerWrites(o.Tester):
 				memory.set('tracker/writes/one', 1, 101)
 				memory.set('tracker/writes/one', 2, 101)
 				memory.set('tracker/writes/two', 3, 202)
-				assert writes.observed_ids == {101, 202}
+				assert not writes.observed_ids
 
 			assert writes.observed_ids == {101, 202}
 		finally:
@@ -138,7 +138,7 @@ class TestTrackerWrites(o.Tester):
 
 					assert pending.observed_ids == set()
 
-				assert writes.observed_ids == {401, 402}
+				assert not writes.observed_ids
 
 			assert writes.observed_ids == {401, 402}
 		finally:
@@ -361,10 +361,11 @@ class TestTrackerWrites(o.Tester):
 	def test_tracking_preserves_delivery(cls):
 		service = o.services.ObjectChangeQueue
 		service._queue.flush()
+		cls._flush_observations()
 		state    = cls._patch_runtime()
 		resource = a.Resource({1801})
 		received = Queue()
-		resource.subscribe(received.put)
+		cls._observe(resource, received.put)
 
 		try:
 			with a.services.Tracker.track_writes() as writes:
@@ -376,8 +377,9 @@ class TestTrackerWrites(o.Tester):
 			assert received.get(timeout=5) == {1801: a.DataManager.CHANGED}
 			assert writes.observed_ids == {1801}
 		finally:
-			resource.unsubscribe()
+			cls._release(resource)
 			service._queue.flush()
+			cls._flush_observations()
 			cls._restore_runtime(state)
 
 	# A failed recorder cannot suppress delivery of an already committed write.
@@ -386,11 +388,12 @@ class TestTrackerWrites(o.Tester):
 	def test_recording_failure_preserves_delivery(cls):
 		service = o.services.ObjectChangeQueue
 		service._queue.flush()
+		cls._flush_observations()
 		state    = cls._patch_runtime()
 		resource = a.Resource({1802})
 		received = Queue()
 		memory   = o.services.Memory
-		resource.subscribe(received.put)
+		cls._observe(resource, received.put)
 
 		try:
 			failed = False
@@ -407,8 +410,9 @@ class TestTrackerWrites(o.Tester):
 			assert received.get(timeout=5) == {1802: a.DataManager.CHANGED}
 			assert memory.submit_changes == service.submit
 		finally:
-			resource.unsubscribe()
+			cls._release(resource)
 			service._queue.flush()
+			cls._flush_observations()
 			cls._restore_runtime(state)
 
 

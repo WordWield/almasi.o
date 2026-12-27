@@ -527,11 +527,11 @@ class TestClass(o.Tester):
 			)
 
 			try:
-				with patch.object(core.services.FileManager, '_add_paths', return_value=None):
+				with patch.object(core.services.FileManager, '_observe_paths', return_value=None):
 					assert o.T.__bases__ == (o.TReloadableModule,)
 					assert '__original_module__' not in o.TReloadableModule.__dict__
 					Original     = cls._source_class(state, class_name, source)
-					subscription = Original.__dict__.get('_self_reload_resource')
+					subscription = Original.__dict__.get('_self_reload_future')
 					assert subscription is not None
 					assert Original.__original_module__ == os.path.realpath(path)
 
@@ -541,7 +541,10 @@ class TestClass(o.Tester):
 					with open(path, 'w', encoding='utf-8') as stream:
 						stream.write(source.replace('before', 'after'))
 
+					worker_thread = core.DataManager.get_thread()
+					worker_thread.run(cls._settle_observations).get_result(timeout=5)
 					core.services.FileManager.receive_updates({(Change.modified, os.path.realpath(path))})
+					worker_thread.run(cls._settle_observations).get_result(timeout=5)
 
 					Updated = type(instance)
 					assert Updated is not Original
@@ -549,10 +552,10 @@ class TestClass(o.Tester):
 					assert instance.read() == 'after'
 					assert o.services.Cache.entities[Original.id] is Updated
 					assert getattr(o.tests_runtime, class_name) is Updated
-					assert Updated._self_reload_resource is subscription
+					assert Updated._self_reload_future is subscription
 			finally:
 				if subscription is not None:
-					subscription.unsubscribe()
+					subscription.cancel()
 		finally:
 			cls._restore_runtime(state)
 
