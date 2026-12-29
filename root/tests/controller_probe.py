@@ -75,7 +75,7 @@ class ControllerProbe(o.base.Controller):
 	async def invalid_output(self) -> o.Int:
 		return 'invalid'
 
-	# Use a non-JSON type without requiring schema export on declaration.
+	# Supply a binary operation for discovery and native invocation tests.
 	# ----------------------------------------------------------------------
 	async def binary(
 		self,
