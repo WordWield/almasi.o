@@ -1,5 +1,35 @@
 LATEST PERFORMANCE RESULTS
 ----------------------------------------------------------------------
+Binary O schema discovery (PR #52).
+Measured candidate O head: c7619d8e86224e69d195da5aa4bdb11f3c7c02df
+Measured merge checkout: fbf0d9489c229b21d7c9799e8ad58ed29321dd0e
+Baseline O: 51e5bfea37e8276773bee94a661820df500a34dd
+Core (both): 45c7fe292db6d86bb40c13ae1a02853aaef46cdc
+Loader (both): 0a0c537310a541899a0fb17a18bffb849b746c9f
+Measured: 2026-12-29 UTC
+Run: https://github.com/WordWield/almasi.o/actions/runs/52450819453
+Python 3.11.14; self-hosted macOS; expanded graph workload,
+five alternating rounds of 1000 iterations per revision.
+
+| Operation | Before (us/op) | After (us/op) | Delta |
+|---|---:|---:|---:|
+| list_getitem | 0.532 | 0.517 | -2.7% |
+| list_setitem | 55.741 | 56.867 | +2.0% |
+| dict_getitem | 0.950 | 0.942 | -0.8% |
+| dict_setitem | 59.029 | 59.345 | +0.5% |
+| object_attr_get | 0.037 | 0.038 | +1.5% |
+| object_attr_set | 123.123 | 126.038 | +2.4% |
+| object_create | 148.547 | 145.150 | -2.3% |
+| define | 129.739 | 129.400 | -0.3% |
+
+Median differences range from -2.7% to +2.4%; individual rounds varied
+and native CI overlapped the benchmark. No causal performance regression
+is established. Both revisions use the same Core and Loader.
+The benchmark completed successfully, including cleanup.
+The documentation-only record does not change runtime or dependencies.
+
+PREVIOUS PERFORMANCE RESULTS
+----------------------------------------------------------------------
 Stream observation migration (O PR #51, Core PR #101).
 Measured candidate O: 0805a535404f53210964a3334d6180b74a817f24
 Baseline O: e5c4222eb94a91ff37bf9412bbdf238059cab229
