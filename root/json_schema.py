@@ -19,6 +19,7 @@ class JsonSchema(o.Module):
 
 	ATOMIC_TYPES = {
 		str        : 'string',
+		bytes      : 'string',
 		int        : 'integer',
 		float      : 'number',
 		bool       : 'boolean',
@@ -118,6 +119,9 @@ class JsonSchema(o.Module):
 
 			if json_type is not UNDEFINED:
 				schema = { 'type' : json_type }
+
+				if annotation.origin is bytes:
+					schema['format'] = 'binary'
 			else:
 				raise TypeError(f'Unsupported JSON schema annotation: `{annotation}`')
 

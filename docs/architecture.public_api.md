@@ -307,7 +307,11 @@ It does not allocate O entities. An empty mapping describes an empty object.
 containing the method's docstring (description), named inputs and output.
 Schemas are projected on request, not while declaring Strict methods.
 Defaults determine requiredness and nullability. None results have a null
-schema. Types without a JSON representation remain valid Strict declarations;
+schema. `bytes` and `o.Bytes` are described by `{'type': 'string', 'format': 'binary'}`
+for discovery, including nested fields. This is a binary format annotation,
+not an encoding or a change to invocation: Strict still accepts native bytes.
+`JsonSchema.validate` remains a JSON-data validator and does not accept raw bytes.
+Other types without a JSON representation remain valid Strict declarations;
 a protocol requesting their schema must provide an appropriate representation
 or report that generic JSON Schema is unavailable.
 

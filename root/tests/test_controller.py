@@ -160,6 +160,7 @@ class TestController(o.Tester):
 			schema    = probe.__get_method_schema__('identify')
 			empty     = probe.__get_method_schema__('command')
 			defaulted = probe.__get_method_schema__('defaulted')
+			api       = probe.__get_api__()
 
 		assert not changes.observed_ids
 		assert set(schema) == {'description', 'inputs', 'output'}
@@ -172,12 +173,13 @@ class TestController(o.Tester):
 		o.JsonSchema.validate(defaulted['inputs'], {'other': None})
 		o.JsonSchema.validate(schema['inputs'], {'person': {'name': 'Ada'}, 'age': 42})
 
-		try:
-			probe.__get_method_schema__('binary')
-		except TypeError:
-			assert True
-		else:
-			assert False, 'Non-JSON data unexpectedly has a generic JSON schema'
+		binary = {'type': 'string', 'format': 'binary'}
+
+		assert set(api) == {method.__name__ for method in probe.__list_methods__()}
+		assert api['binary']['inputs']['properties'] == {'value': binary}
+		assert api['binary']['inputs']['required'] == ['value']
+		assert api['binary']['output'] == binary
+		assert asyncio.run(probe.__invoke__('binary', value=b'\x00\xff')).to_data() == b'\x00\xff'
 
 	# Reject unsupported operation declarations before controller construction.
 	# ----------------------------------------------------------------------

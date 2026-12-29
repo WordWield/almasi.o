@@ -47,6 +47,17 @@ class TestJsonSchema(o.Tester):
 	@classmethod
 	def test_atomic_schema(cls):
 		assert o.Str.to_json_schema() == { 'type' : 'string' }
+		assert o.Bytes.to_json_schema() == { 'type' : 'string', 'format' : 'binary' }
+
+		binary = {'type': 'string', 'format': 'binary'}
+		fields = o.JsonSchema.from_fields({'raw': bytes, 'atom': o.Bytes, 'many': list[bytes]})
+
+		assert fields['properties'] == {
+			'raw'  : binary,
+			'atom' : binary,
+			'many' : {'type': 'array', 'items': binary},
+		}
+
 		assert o.Int.to_json_schema() == { 'type' : 'integer' }
 		assert o.Float.to_json_schema() == { 'type' : 'number' }
 		assert o.Bool.to_json_schema() == { 'type' : 'boolean' }
